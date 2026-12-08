@@ -5,6 +5,7 @@ package gateway
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/Alcova-AI/adk-models-go/internal/family"
@@ -111,5 +112,21 @@ func TestAzureOptionsRetainTypedOpenAIDefaults(t *testing.T) {
 	}
 	if len(cfg.ProviderOptions["azure"]) != 1 {
 		t.Fatalf("caller options mutated: %v", cfg.ProviderOptions)
+	}
+}
+
+func TestOpenAIAndAzureRejectCallerOverridesOfTypedOptions(t *testing.T) {
+	for _, namespace := range []string{"openai", "azure"} {
+		for _, key := range []string{"store", "reasoningEffort", "reasoningSummary"} {
+			t.Run(namespace+"."+key, func(t *testing.T) {
+				cfg := adkmodels.VercelConfig{ProviderOptions: map[string]map[string]any{
+					namespace: {key: nil},
+				}}
+				_, err := Options(cfg, family.OpenAI, genai.ThinkingLevelLow, true, adkmodels.OpenAIReasoningConfig{})
+				if err == nil || !strings.Contains(err.Error(), namespace+"."+key+" conflicts") {
+					t.Fatalf("expected rejection of %s.%s, got %v", namespace, key, err)
+				}
+			})
+		}
 	}
 }

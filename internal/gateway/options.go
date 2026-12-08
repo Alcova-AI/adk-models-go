@@ -5,7 +5,6 @@ package gateway
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
 	"strings"
 
 	adkmodels "github.com/Alcova-AI/adk-models-go"
@@ -24,23 +23,26 @@ func Options(cfg adkmodels.VercelConfig, f family.Family, level genai.ThinkingLe
 	}
 	result := Clone(cfg.ProviderOptions)
 	values := familyOptions(f, mapped, include, openAI)
-	existing := result[string(f)]
-	if existing == nil {
-		existing = make(map[string]any)
-	}
-	for k, v := range values {
-		if _, ok := existing[k]; ok {
-			return nil, fmt.Errorf("provider option %s.%s conflicts with a typed setting", f, k)
-		}
-		existing[k] = v
-	}
-	if len(existing) > 0 {
-		result[string(f)] = existing
-	}
+	namespaces := []string{string(f)}
 	// Azure Responses falls back to the entire openai options object only
 	// when no azure options were supplied. Keep typed defaults in either case.
-	if azure := result["azure"]; f == family.OpenAI && azure != nil {
-		maps.Copy(azure, values)
+	if f == family.OpenAI && result["azure"] != nil {
+		namespaces = append(namespaces, "azure")
+	}
+	for _, namespace := range namespaces {
+		existing := result[namespace]
+		if existing == nil {
+			existing = make(map[string]any)
+		}
+		for key, value := range values {
+			if _, exists := existing[key]; exists {
+				return nil, fmt.Errorf("provider option %s.%s conflicts with a typed setting", namespace, key)
+			}
+			existing[key] = value
+		}
+		if len(existing) > 0 {
+			result[namespace] = existing
+		}
 	}
 	encoded, err := gatewayOptions(cfg)
 	if err != nil {
