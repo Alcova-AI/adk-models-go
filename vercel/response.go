@@ -184,7 +184,7 @@ func attachMetadata(response *model.LLMResponse, providerMetadata map[string]any
 func attachTextMetadata(part *genai.Part, id string, providers map[string]any) {
 	for _, provider := range []string{"openai", "azure"} {
 		fields, ok := providers[provider].(map[string]any)
-		if !ok {
+		if !ok || len(fields) == 0 {
 			continue
 		}
 		value, _ := converters.MessageMetadataFromPart(part)

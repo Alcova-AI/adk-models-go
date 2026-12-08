@@ -81,6 +81,28 @@ func testNativeMessagePhaseHistoryRoundTrip(t *testing.T, source string) {
 	}
 }
 
+func TestNativeMessagePhaseHistoryWithEmptyOpenAIMetadata(t *testing.T) {
+	var result protocol.GenerateResult
+	if err := json.Unmarshal([]byte(`{"content":[{"type":"text","text":"answer","providerMetadata":{"openai":{},"azure":{"itemId":"msg_azure","phase":"final_answer"}}}]}`), &result); err != nil {
+		t.Fatal(err)
+	}
+	response, err := convertGenerateResult(result, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages, err := convertContents([]*genai.Content{response.Content})
+	if err != nil {
+		t.Fatal(err)
+	}
+	part := messages[0].Content.([]protocol.Part)[0]
+	for _, provider := range []string{"openai", "azure"} {
+		options := part.ProviderOptions[provider]
+		if options["itemId"] != "msg_azure" || options["phase"] != "final_answer" {
+			t.Errorf("%s replay options = %v", provider, options)
+		}
+	}
+}
+
 func TestNativePhaseHistoryPreservesOtherParts(t *testing.T) {
 	var result protocol.GenerateResult
 	if err := json.Unmarshal([]byte(`{"content":[{"type":"reasoning","text":"","providerMetadata":{"openai":{"itemId":"rs_1","reasoningEncryptedContent":"opaque"}}},{"type":"text","text":"checking","providerMetadata":{"openai":{"itemId":"msg_c","phase":"commentary"}}},{"type":"tool-call","toolCallId":"call_1","toolName":"lookup","input":"{}"}]}`), &result); err != nil {
