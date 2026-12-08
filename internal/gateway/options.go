@@ -24,19 +24,10 @@ func Options(cfg adkmodels.VercelConfig, f family.Family, level genai.ThinkingLe
 	result := Clone(cfg.ProviderOptions)
 	values := familyOptions(f, mapped, include, openAI)
 	namespaces := []string{string(f)}
-	// Azure and Vertex Gemini fall back to the canonical provider's options
-	// only when they have no options of their own.
-	switch f {
-	case family.OpenAI:
-		if result["azure"] != nil {
-			namespaces = append(namespaces, "azure")
-		}
-	case family.Gemini:
-		for _, namespace := range []string{"googleVertex", "vertex"} {
-			if result[namespace] != nil {
-				namespaces = append(namespaces, namespace)
-			}
-		}
+	// Azure Responses falls back to the entire openai options object only
+	// when no azure options were supplied. Keep typed defaults in either case.
+	if f == family.OpenAI && result["azure"] != nil {
+		namespaces = append(namespaces, "azure")
 	}
 	for _, namespace := range namespaces {
 		existing := result[namespace]
