@@ -7,6 +7,10 @@
 - Preserve native tool search item IDs, discovered tool namespaces, and message phases when Vercel replays history through OpenAI or Azure.
 - Preserve typed OpenAI reasoning, storage, and prompt caching when Azure-specific provider options are supplied.
 
+### Security
+
+- Update OpenTelemetry Go dependencies to v1.47.0 to address [CVE-2026-128085](https://github.com/advisories/GHSA-q7gw-24fr-5p69).
+
 ## [v0.1.13] - Structured JSON across providers
 
 ### Added
