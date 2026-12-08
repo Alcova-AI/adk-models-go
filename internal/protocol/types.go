@@ -18,9 +18,18 @@
 // types used by the adapter.
 package protocol
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"maps"
+)
 
 type ProviderOptions map[string]map[string]any
+
+// OpenAIResponsesOptions makes replay fields available whichever provider
+// Vercel selects. Prompt parts have no fallback to the openai key on Azure.
+func OpenAIResponsesOptions(values map[string]any) ProviderOptions {
+	return ProviderOptions{"openai": values, "azure": maps.Clone(values)}
+}
 
 type CallOptions struct {
 	Prompt           []Message       `json:"prompt"`

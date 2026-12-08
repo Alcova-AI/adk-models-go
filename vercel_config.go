@@ -60,8 +60,10 @@ type VercelConfig struct {
 	ProviderOptions map[string]map[string]any
 	// SystemInstructionCacheOptions is copied verbatim onto the selected native
 	// system boundary. It replaces the generated OpenAI marker when non-empty.
+	// Supply both openai and azure markers to use a breakpoint on both routes.
 	SystemInstructionCacheOptions map[string]map[string]any
 	// ConversationHistoryCacheOptions replaces generated native history markers.
+	// Its markers are keyed by provider, like SystemInstructionCacheOptions.
 	ConversationHistoryCacheOptions map[string]map[string]any
 	// GatewayOptions holds additional gateway fields without overriding typed ones.
 	GatewayOptions map[string]any

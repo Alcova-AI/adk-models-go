@@ -95,3 +95,21 @@ func TestTypedOpenAIControlsReachGateway(t *testing.T) {
 		}
 	}
 }
+
+func TestAzureOptionsRetainTypedOpenAIDefaults(t *testing.T) {
+	cfg := adkmodels.VercelConfig{ProviderOptions: map[string]map[string]any{
+		"azure":  {"customOption": "azure-only"},
+		"openai": {"serviceTier": "default"},
+	}}
+	options, err := Options(cfg, family.OpenAI, genai.ThinkingLevelLow, true, adkmodels.OpenAIReasoningConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	azure := options["azure"]
+	if azure["store"] != false || azure["reasoningSummary"] != "auto" || azure["reasoningEffort"] != options["openai"]["reasoningEffort"] || azure["customOption"] != "azure-only" || azure["serviceTier"] != nil {
+		t.Fatalf("Azure options = %v", azure)
+	}
+	if len(cfg.ProviderOptions["azure"]) != 1 {
+		t.Fatalf("caller options mutated: %v", cfg.ProviderOptions)
+	}
+}

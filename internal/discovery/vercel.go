@@ -58,10 +58,10 @@ func (p *Plan) VercelWire(o *protocol.CallOptions) error {
 					if raw := p.NativeCalls[id]["input"]; raw != nil {
 						x.Input = raw
 					}
-					x.ProviderOptions = protocol.ProviderOptions{"openai": {"itemId": p.SearchID(id)}}
+					x.ProviderOptions = protocol.OpenAIResponsesOptions(map[string]any{"itemId": p.SearchID(id)})
 				} else if p.OpenAI {
 					if n := p.NativeCalls[id]["namespace"]; n != nil {
-						x.ProviderOptions = protocol.ProviderOptions{"openai": {"namespace": n}}
+						x.ProviderOptions = protocol.OpenAIResponsesOptions(map[string]any{"namespace": n})
 					}
 				}
 			case "tool-result":

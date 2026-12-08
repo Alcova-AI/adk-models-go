@@ -1,5 +1,12 @@
 # Changelog
 
+## [v0.1.14] - Azure native tool discovery replay
+
+### Fixed
+
+- Preserve native tool search item IDs, discovered tool namespaces, and message phases when Vercel replays history through OpenAI or Azure.
+- Preserve typed OpenAI reasoning and storage defaults when Azure-specific provider options are supplied.
+
 ## [v0.1.13] - Structured JSON across providers
 
 ### Added

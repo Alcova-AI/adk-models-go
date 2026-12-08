@@ -5,6 +5,7 @@ package gateway
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strings"
 
 	adkmodels "github.com/Alcova-AI/adk-models-go"
@@ -35,6 +36,11 @@ func Options(cfg adkmodels.VercelConfig, f family.Family, level genai.ThinkingLe
 	}
 	if len(existing) > 0 {
 		result[string(f)] = existing
+	}
+	// Azure Responses falls back to the entire openai options object only
+	// when no azure options were supplied. Keep typed defaults in either case.
+	if azure := result["azure"]; f == family.OpenAI && azure != nil {
+		maps.Copy(azure, values)
 	}
 	encoded, err := gatewayOptions(cfg)
 	if err != nil {

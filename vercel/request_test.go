@@ -5,16 +5,24 @@ package adkvercel
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
+	"github.com/Alcova-AI/adk-models-go/internal/discovery"
 	converters "github.com/Alcova-AI/adk-models-go/internal/openaiconvert"
 	"github.com/Alcova-AI/adk-models-go/internal/protocol"
 	"google.golang.org/genai"
 )
 
 func TestNativeMessagePhaseHistoryRoundTrip(t *testing.T) {
+	for _, source := range []string{"openai", "azure"} {
+		t.Run(source, func(t *testing.T) { testNativeMessagePhaseHistoryRoundTrip(t, source) })
+	}
+}
+
+func testNativeMessagePhaseHistoryRoundTrip(t *testing.T, source string) {
 	var result protocol.GenerateResult
-	if err := json.Unmarshal([]byte(`{"content":[{"type":"text","text":"checking","providerMetadata":{"openai":{"itemId":"msg_c","phase":"commentary"}}},{"type":"text","text":"answer ","providerMetadata":{"openai":{"itemId":"msg_f","phase":"final_answer"}}},{"type":"text","text":"complete","providerMetadata":{"openai":{"itemId":"msg_f","phase":"final_answer"}}},{"type":"text","text":"another message","providerMetadata":{"openai":{"itemId":"msg_f2","phase":"final_answer"}}}]}`), &result); err != nil {
+	if err := json.Unmarshal([]byte(strings.ReplaceAll(`{"content":[{"type":"text","text":"checking","providerMetadata":{"openai":{"itemId":"msg_c","phase":"commentary"}}},{"type":"text","text":"answer ","providerMetadata":{"openai":{"itemId":"msg_f","phase":"final_answer"}}},{"type":"text","text":"complete","providerMetadata":{"openai":{"itemId":"msg_f","phase":"final_answer"}}},{"type":"text","text":"another message","providerMetadata":{"openai":{"itemId":"msg_f2","phase":"final_answer"}}}]}`, "openai", source)), &result); err != nil {
 		t.Fatal(err)
 	}
 	response, err := convertGenerateResult(result, false)
@@ -64,9 +72,12 @@ func TestNativeMessagePhaseHistoryRoundTrip(t *testing.T) {
 	if err := json.Unmarshal(wire, &decoded); err != nil {
 		t.Fatal(err)
 	}
-	options := decoded[0]["content"].([]any)[0].(map[string]any)["providerOptions"].(map[string]any)["openai"].(map[string]any)
-	if options["phase"] != "commentary" {
-		t.Fatalf("wire=%s", wire)
+	options := decoded[0]["content"].([]any)[0].(map[string]any)["providerOptions"].(map[string]any)
+	for _, target := range []string{"openai", "azure"} {
+		fields, _ := options[target].(map[string]any)
+		if fields["phase"] != "commentary" || fields["itemId"] != "msg_c" {
+			t.Fatalf("wire for %s = %s", target, wire)
+		}
 	}
 }
 
@@ -152,5 +163,52 @@ func TestNativeEmptyMessageMetadata(t *testing.T) {
 	_, err := convertContents([]*genai.Content{{Role: "model", Parts: []*genai.Part{{PartMetadata: map[string]any{"unrelated": true}}}}})
 	if err == nil {
 		t.Fatal("accepted an unsupported empty part")
+	}
+}
+
+func TestNativeAzureToolCallMetadataSurvivesPersistence(t *testing.T) {
+	result := protocol.GenerateResult{Content: []protocol.OutputPart{
+		{Type: "tool-call", ToolCallID: "call_search", ToolName: "search", Input: `{"arguments":{"query":"lookup"},"call_id":"call_search"}`, ProviderMetadata: map[string]any{"azure": map[string]any{"itemId": "tsc_search"}}},
+		{Type: "tool-call", ToolCallID: "call_lookup", ToolName: "lookup", Input: `{}`, ProviderMetadata: map[string]any{"azure": map[string]any{"namespace": "adk_discovery_lookup"}}},
+	}}
+	response, err := convertGenerateResult(result, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(response.Content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var content genai.Content
+	if err := json.Unmarshal(encoded, &content); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []map[string]string{
+		{"provider": "openai", "item_id": "tsc_search"},
+		{"provider": "openai", "namespace": "adk_discovery_lookup"},
+	} {
+		fields, _ := content.Parts[i].PartMetadata[discovery.MetadataKey].(map[string]any)
+		for field, value := range want {
+			if fields[field] != value {
+				t.Errorf("part %d: %s = %v, want %s", i, field, fields[field], value)
+			}
+		}
+	}
+}
+
+func TestNativeLegacyReasoningReplayKeepsOriginatingProvider(t *testing.T) {
+	for _, source := range []string{"openai", "azure"} {
+		t.Run(source, func(t *testing.T) {
+			signature := "vercel.ai-sdk.v4.reasoning:" +
+				`{"type":"reasoning","text":"","providerOptions":{"` + source + `":{"itemId":"rs_1","reasoningEncryptedContent":"opaque"}}}`
+			part, err := decodeReasoningPart([]byte(signature))
+			if err != nil {
+				t.Fatal(err)
+			}
+			fields := part.ProviderOptions[source]
+			if len(part.ProviderOptions) != 1 || fields["itemId"] != "rs_1" || fields["reasoningEncryptedContent"] != "opaque" {
+				t.Errorf("reasoning replay for %s = %v", source, part.ProviderOptions)
+			}
+		})
 	}
 }
