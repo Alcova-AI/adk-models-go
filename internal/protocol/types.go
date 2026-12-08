@@ -25,7 +25,7 @@ import (
 
 type ProviderOptions map[string]map[string]any
 
-// OpenAIResponsesOptions makes replay fields available whichever provider
+// OpenAIResponsesOptions makes prompt fields available whichever provider
 // Vercel selects. Prompt parts have no fallback to the openai key on Azure.
 func OpenAIResponsesOptions(values map[string]any) ProviderOptions {
 	return ProviderOptions{"openai": values, "azure": maps.Clone(values)}

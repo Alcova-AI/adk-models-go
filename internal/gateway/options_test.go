@@ -5,6 +5,7 @@ package gateway
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -128,5 +129,35 @@ func TestOpenAIAndAzureRejectCallerOverridesOfTypedOptions(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestVertexOptionsRetainTypedGeminiThinking(t *testing.T) {
+	for _, namespace := range []string{"googleVertex", "vertex"} {
+		t.Run(namespace, func(t *testing.T) {
+			cfg := adkmodels.VercelConfig{ProviderOptions: map[string]map[string]any{
+				namespace: {"labels": map[string]any{"source": "test"}},
+				"google":  {"cachedContent": "cached-content"},
+			}}
+			options, err := Options(cfg, family.Gemini, genai.ThinkingLevelLow, true, adkmodels.OpenAIReasoningConfig{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			vertex := options[namespace]
+			wantThinking := map[string]any{"thinkingLevel": "low", "includeThoughts": true}
+			if !reflect.DeepEqual(vertex["thinkingConfig"], wantThinking) || !reflect.DeepEqual(options["google"]["thinkingConfig"], wantThinking) {
+				t.Fatalf("thinking settings = %v", options)
+			}
+			if vertex["labels"] == nil || vertex["cachedContent"] != nil || len(cfg.ProviderOptions[namespace]) != 1 {
+				t.Fatalf("provider options mixed or caller options mutated: %v", options)
+			}
+			other := "vertex"
+			if namespace == other {
+				other = "googleVertex"
+			}
+			if _, exists := options[other]; exists {
+				t.Errorf("unexpected %s options would affect provider fallback", other)
+			}
+		})
 	}
 }

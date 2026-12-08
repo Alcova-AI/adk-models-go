@@ -4,7 +4,7 @@
 package openai
 
 import (
-	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -27,7 +27,7 @@ func TestExplicitCachingKeepsRollingConversationBoundaries(t *testing.T) {
 		}},
 	}, ProviderOptions: protocol.ProviderOptions{"openai": {
 		"store": false, "reasoningSummary": "auto",
-	}}}
+	}, "azure": {"parallelToolCalls": false}}}
 	options := Options{
 		PromptCaching: adkmodels.OpenAIPromptCachingConfig{
 			Mode: adkmodels.OpenAIPromptCacheExplicit, Key: "session-agent",
@@ -37,31 +37,30 @@ func TestExplicitCachingKeepsRollingConversationBoundaries(t *testing.T) {
 	if err := options.Apply(&request); err != nil {
 		t.Fatalf("Apply() error = %v", err)
 	}
-	raw, err := json.Marshal(request)
-	if err != nil {
-		t.Fatalf("marshal request: %v", err)
-	}
-	jsonText := string(raw)
-	for _, fragment := range []string{
-		`"promptCacheOptions":{"mode":"explicit","ttl":"30m"}`,
-		`"promptCacheKey":"session-agent"`,
-		`"reasoningSummary":"auto"`,
-		`"store":false`,
-	} {
-		if !strings.Contains(jsonText, fragment) {
-			t.Errorf("request missing %s: %s", fragment, jsonText)
+	for _, provider := range []string{"openai", "azure"} {
+		values := request.ProviderOptions[provider]
+		if values["promptCacheKey"] != "session-agent" || !reflect.DeepEqual(values["promptCacheOptions"], map[string]any{"mode": "explicit", "ttl": "30m"}) {
+			t.Fatalf("%s cache settings = %v", provider, values)
+		}
+		for _, options := range []protocol.ProviderOptions{
+			request.Prompt[0].ProviderOptions,
+			request.Prompt[1].Content.([]protocol.Part)[0].ProviderOptions,
+			request.Prompt[3].Content.([]protocol.Part)[0].ProviderOptions,
+			request.Prompt[5].Content.([]protocol.Part)[0].ProviderOptions,
+		} {
+			if !reflect.DeepEqual(options[provider]["promptCacheBreakpoint"], map[string]any{"mode": "explicit"}) {
+				t.Errorf("%s breakpoint missing: %v", provider, options)
+			}
 		}
 	}
-	if got := strings.Count(jsonText, `"promptCacheBreakpoint":{"mode":"explicit"}`); got != 4 {
-		t.Fatalf("breakpoint count = %d, want 4: %s", got, jsonText)
+	if options := request.ProviderOptions["openai"]; options["store"] != false || options["reasoningSummary"] != "auto" {
+		t.Fatalf("OpenAI reasoning and storage settings changed: %v", options)
 	}
-	for _, text := range []string{"message A", "message C", "message E"} {
-		if !strings.Contains(jsonText, `"text":"`+text+`","providerOptions":{"openai":{"promptCacheBreakpoint":{"mode":"explicit"}}}`) {
-			t.Errorf("rolling breakpoint missing from %q: %s", text, jsonText)
-		}
+	if request.ProviderOptions["azure"]["parallelToolCalls"] != false {
+		t.Fatal("Azure-specific options changed")
 	}
-	if strings.Contains(jsonText, `"text":"runtime files","providerOptions"`) {
-		t.Errorf("runtime file message was marked: %s", jsonText)
+	if request.Prompt[6].Content.([]protocol.Part)[0].ProviderOptions != nil {
+		t.Fatal("runtime file message was marked")
 	}
 }
 
@@ -73,9 +72,16 @@ func TestImplicitCachingLeavesThreeExplicitSlots(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Apply() error = %v", err)
 	}
-	raw, _ := json.Marshal(request)
-	if got := strings.Count(string(raw), `"promptCacheBreakpoint"`); got != 3 {
-		t.Fatalf("breakpoint count = %d, want 3: %s", got, raw)
+	if _, exists := request.ProviderOptions["azure"]; exists {
+		t.Fatal("typed caching masked the OpenAI fallback with a new Azure options object")
+	}
+	for i, message := range request.Prompt {
+		part := message.Content.([]protocol.Part)[0]
+		for _, provider := range []string{"openai", "azure"} {
+			if _, marked := part.ProviderOptions[provider]["promptCacheBreakpoint"]; marked != (i > 0) {
+				t.Errorf("%s history message %d marked = %t", provider, i, marked)
+			}
+		}
 	}
 }
 
@@ -91,9 +97,17 @@ func TestTypedCacheSettingsConflictWithRawOptions(t *testing.T) {
 		{"promptCacheKey", adkmodels.OpenAIPromptCachingConfig{Key: "typed"}},
 		{"promptCacheOptions", adkmodels.OpenAIPromptCachingConfig{Mode: adkmodels.OpenAIPromptCacheExplicit}},
 	} {
-		req := protocol.CallOptions{ProviderOptions: protocol.ProviderOptions{"openai": {tt.key: "raw"}}}
-		if err := (Options{PromptCaching: tt.cache}).Apply(&req); err == nil {
-			t.Fatalf("%s silently overridden", tt.key)
+		for _, provider := range []string{"openai", "azure"} {
+			t.Run(provider+"."+tt.key, func(t *testing.T) {
+				req := protocol.CallOptions{ProviderOptions: protocol.ProviderOptions{provider: {tt.key: "raw"}}}
+				err := (Options{PromptCaching: tt.cache}).Apply(&req)
+				if err == nil || !strings.Contains(err.Error(), provider+"."+tt.key) {
+					t.Fatalf("expected conflict for %s.%s, got %v", provider, tt.key, err)
+				}
+				if len(req.ProviderOptions) != 1 || req.ProviderOptions[provider][tt.key] != "raw" {
+					t.Fatalf("failed cache settings update changed provider options: %v", req.ProviderOptions)
+				}
+			})
 		}
 	}
 }

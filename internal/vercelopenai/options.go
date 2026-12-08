@@ -7,6 +7,7 @@ package openai
 
 import (
 	"fmt"
+
 	adkmodels "github.com/Alcova-AI/adk-models-go"
 
 	"github.com/Alcova-AI/adk-models-go/internal/protocol"
@@ -22,24 +23,35 @@ func (o Options) Apply(request *protocol.CallOptions) error {
 	if err := o.PromptCaching.Validate(); err != nil {
 		return err
 	}
-	request.ProviderOptions = cloneOptions(request.ProviderOptions)
-	openAI := cloneValues(request.ProviderOptions["openai"])
+	providerOptions := cloneOptions(request.ProviderOptions)
+	namespaces := []string{"openai"}
+	// An explicit Azure options object takes precedence over the OpenAI object.
+	if providerOptions["azure"] != nil {
+		namespaces = append(namespaces, "azure")
+	}
 	cache := o.PromptCaching
-	if cache.Key != "" {
-		if _, exists := openAI["promptCacheKey"]; exists {
-			return fmt.Errorf("openai.promptCacheKey conflicts with typed caching")
+	for _, namespace := range namespaces {
+		values := providerOptions[namespace]
+		if values == nil {
+			values = make(map[string]any)
 		}
-		openAI["promptCacheKey"] = cache.Key
-	}
-	if cache.Mode != adkmodels.OpenAIPromptCacheProviderDefault {
-		if _, exists := openAI["promptCacheOptions"]; exists {
-			return fmt.Errorf("openai.promptCacheOptions conflicts with typed caching")
+		if cache.Key != "" {
+			if _, exists := values["promptCacheKey"]; exists {
+				return fmt.Errorf("%s.promptCacheKey conflicts with typed caching", namespace)
+			}
+			values["promptCacheKey"] = cache.Key
 		}
-		openAI["promptCacheOptions"] = map[string]any{"mode": string(cache.Mode), "ttl": "30m"}
+		if cache.Mode != adkmodels.OpenAIPromptCacheProviderDefault {
+			if _, exists := values["promptCacheOptions"]; exists {
+				return fmt.Errorf("%s.promptCacheOptions conflicts with typed caching", namespace)
+			}
+			values["promptCacheOptions"] = map[string]any{"mode": string(cache.Mode), "ttl": "30m"}
+		}
+		if len(values) > 0 {
+			providerOptions[namespace] = values
+		}
 	}
-	if len(openAI) > 0 {
-		request.ProviderOptions["openai"] = openAI
-	}
+	request.ProviderOptions = providerOptions
 	if cache.Mode == adkmodels.OpenAIPromptCacheProviderDefault {
 		if len(o.SystemInstructionCacheOptions) > 0 {
 			markSystem(request, o.SystemInstructionCacheOptions)
@@ -108,7 +120,7 @@ func hasFile(parts []protocol.Part) bool {
 
 func mergeBreakpointOptions(source, options protocol.ProviderOptions) protocol.ProviderOptions {
 	if len(options) == 0 {
-		return breakpointOptions(source)
+		options = protocol.OpenAIResponsesOptions(map[string]any{"promptCacheBreakpoint": map[string]any{"mode": "explicit"}})
 	}
 	result := cloneOptions(source)
 	for namespace, values := range options {
@@ -118,14 +130,6 @@ func mergeBreakpointOptions(source, options protocol.ProviderOptions) protocol.P
 		}
 		result[namespace] = merged
 	}
-	return result
-}
-
-func breakpointOptions(source protocol.ProviderOptions) protocol.ProviderOptions {
-	result := cloneOptions(source)
-	values := cloneValues(result["openai"])
-	values["promptCacheBreakpoint"] = map[string]any{"mode": "explicit"}
-	result["openai"] = values
 	return result
 }
 
