@@ -85,11 +85,14 @@ func convertOutputPart(output protocol.OutputPart, includeThoughts bool) (*genai
 			}
 		}
 		part := &genai.Part{FunctionCall: &genai.FunctionCall{ID: output.ToolCallID, Name: output.ToolName, Args: args}}
-		if m, ok := output.ProviderMetadata["openai"].(map[string]any); ok {
+		for _, provider := range []string{"openai", "azure"} {
+			m, _ := output.ProviderMetadata[provider].(map[string]any)
 			ns, _ := m["namespace"].(string)
 			itemID, _ := m["itemId"].(string)
-			if strings.HasPrefix(itemID, "tsc_") || strings.HasPrefix(ns, "adk_discovery_") {
-				part.PartMetadata = map[string]any{discovery.MetadataKey: map[string]any{"provider": "openai", "item_id": m["itemId"], "namespace": ns}}
+			if strings.HasPrefix(itemID, "tsc") || strings.HasPrefix(ns, "adk_discovery_") {
+				// Discovery matches saved calls by model family. Azure uses OpenAI Responses.
+				part.PartMetadata = map[string]any{discovery.MetadataKey: map[string]any{"provider": "openai", "item_id": itemID, "namespace": ns}}
+				break
 			}
 		}
 		return part, nil
@@ -178,9 +181,12 @@ func attachMetadata(response *model.LLMResponse, providerMetadata map[string]any
 	metadata.Attach(response, parsed)
 }
 
-// Only OpenAI currently supplies message phases on native text parts.
 func attachTextMetadata(part *genai.Part, id string, providers map[string]any) {
-	if fields, ok := providers["openai"].(map[string]any); ok {
+	for _, provider := range []string{"openai", "azure"} {
+		fields, ok := providers[provider].(map[string]any)
+		if !ok || len(fields) == 0 {
+			continue
+		}
 		value, _ := converters.MessageMetadataFromPart(part)
 		if itemID, ok := fields["itemId"].(string); ok && itemID != "" {
 			value.ID = itemID
@@ -191,5 +197,6 @@ func attachTextMetadata(part *genai.Part, id string, providers map[string]any) {
 			value.Phase = phase
 		}
 		converters.SetMessageMetadata(part, value)
+		return
 	}
 }

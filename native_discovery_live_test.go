@@ -79,7 +79,18 @@ func TestNativeDiscoveryADKLive(t *testing.T) {
 	if err := os.MkdirAll(out, 0700); err != nil {
 		t.Fatal(err)
 	}
-	routes := []matrixRoute{{"anthropic-direct", "anthropic", "direct", "claude-haiku-5-5", "claude-haiku-5-5"}, {"openai-native", "openai", "vercel-native", "gpt-5.6-luna", "openai/gpt-5.6-luna"}, {"anthropic-native", "anthropic", "vercel-native", "claude-haiku-5-5", "anthropic/claude-haiku-5.5"}, {"anthropic-messages", "anthropic", "vercel-anthropic", "claude-haiku-5-5", "anthropic/claude-haiku-5.5"}, {"openai-direct", "openai", "direct", "gpt-5.6-luna", "gpt-5.6-luna"}, {"openai-responses", "openai", "vercel-openai", "gpt-5.6-luna", "openai/gpt-5.6-luna"}}
+	routes := []matrixRoute{
+		{"anthropic-direct", "anthropic", "direct", "claude-haiku-5-5", "claude-haiku-5-5"},
+		{"openai-native", "openai", "vercel-native", "gpt-5.6-luna", "openai/gpt-5.6-luna"},
+		{"azure-native", "azure", "vercel-native", "gpt-5.6-luna", "openai/gpt-5.6-luna"},
+		{"openai-to-azure", "openai", "vercel-native", "gpt-5.6-luna", "openai/gpt-5.6-luna"},
+		{"azure-to-openai", "azure", "vercel-native", "gpt-5.6-luna", "openai/gpt-5.6-luna"},
+		{"anthropic-native", "anthropic", "vercel-native", "claude-haiku-5-5", "anthropic/claude-haiku-5.5"},
+		{"anthropic-messages", "anthropic", "vercel-anthropic", "claude-haiku-5-5", "anthropic/claude-haiku-5.5"},
+		{"openai-direct", "openai", "direct", "gpt-5.6-luna", "gpt-5.6-luna"},
+		{"openai-responses", "openai", "vercel-openai", "gpt-5.6-luna", "openai/gpt-5.6-luna"},
+	}
+	switchTo := map[string]string{"openai-to-azure": "azure", "azure-to-openai": "openai"}
 	for _, route := range routes {
 		if pick := os.Getenv("ADK_DISCOVERY_ROUTE"); pick != "" && pick != route.Name {
 			continue
@@ -95,8 +106,8 @@ func TestNativeDiscoveryADKLive(t *testing.T) {
 			cfg.PromptCaching.Anthropic = adkmodels.AnthropicPromptCachingConfig{Mode: adkmodels.AnthropicPromptCacheManual, SystemInstruction: &adkmodels.AnthropicCacheBreakpoint{}}
 			if route.Path != "direct" {
 				cfg.Vercel = &adkmodels.VercelConfig{Only: []string{route.Provider}, ZeroDataRetention: true, SystemInstructionCacheOptions: map[string]map[string]any{route.Provider: {"cacheControl": map[string]any{"type": "ephemeral"}}}}
-				if route.Provider == "openai" {
-					cfg.Vercel.SystemInstructionCacheOptions = map[string]map[string]any{"openai": {"promptCacheBreakpoint": map[string]any{"mode": "explicit"}}}
+				if route.Provider == "openai" || route.Provider == "azure" {
+					cfg.Vercel.SystemInstructionCacheOptions = map[string]map[string]any{route.Provider: {"promptCacheBreakpoint": map[string]any{"mode": "explicit"}}}
 				}
 			}
 			capture := &liveToolResponseCapture{base: http.DefaultTransport}
@@ -106,6 +117,18 @@ func TestNativeDiscoveryADKLive(t *testing.T) {
 				t.Fatal(err)
 			}
 			recorder := &discoveryLiveRecorder{LLM: inner}
+			target := switchTo[route.Name]
+			var next model.LLM
+			if target != "" {
+				routeConfig := *cfg.Vercel
+				routeConfig.Only = []string{target}
+				routeConfig.SystemInstructionCacheOptions = map[string]map[string]any{target: {"promptCacheBreakpoint": map[string]any{"mode": "explicit"}}}
+				cfg.Vercel = &routeConfig
+				next, err = matrixConfiguredModel(ctx, route, cfg.ToolSchemas, tr, cfg, 110*time.Second)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
 			type lookupArgs struct {
 				ID string `json:"id"`
 			}
@@ -191,7 +214,14 @@ func TestNativeDiscoveryADKLive(t *testing.T) {
 			if os.Getenv("ADK_DISCOVERY_NONSTREAM") == "1" {
 				streamingMode = agent.StreamingModeNone
 			}
-			for _, prompt := range []string{"Reply READY only.", "Find lookup_probe and call it with id probe-123.", "Now find audit_probe and call it with id audit-456.", "Search again for lookup_probe, but do not execute it. Report its usage guidance.", "Use search_tools with query missing_probe. Tell me the exact error code from its response, without calling a recorder."} {
+			for index, prompt := range []string{"Reply READY only.", "Find lookup_probe and call it with id probe-123.", "Now find audit_probe and call it with id audit-456.", "Search again for lookup_probe, but do not execute it. Report its usage guidance.", "Use search_tools with query missing_probe. Tell me the exact error code from its response, without calling a recorder."} {
+				wantProvider := route.Provider
+				if next != nil && index >= 2 {
+					// Replay the persisted search and namespaced lookup on the other route.
+					recorder.LLM = next
+					wantProvider = target
+				}
+				start := len(recorder.Rows)
 				for event, e := range run.Run(ctx, "synthetic", s.Session.ID(), genai.NewContentFromText(prompt, genai.RoleUser), agent.RunConfig{StreamingMode: streamingMode}) {
 					if event != nil && event.Content != nil {
 						for _, part := range event.Content.Parts {
@@ -203,6 +233,17 @@ func TestNativeDiscoveryADKLive(t *testing.T) {
 					if e != nil {
 						runErr = e
 						break
+					}
+				}
+				if runErr != nil {
+					break
+				}
+				if target != "" || route.Name == "azure-native" {
+					for _, row := range recorder.Rows[start:] {
+						if meta, ok := row["metadata"].(adkmodels.Metadata); !ok || meta.ResolvedProvider != wantProvider {
+							runErr = fmt.Errorf("expected gateway route %q, got %v", wantProvider, row["metadata"])
+							break
+						}
 					}
 				}
 				if runErr != nil {
@@ -227,6 +268,14 @@ func TestNativeDiscoveryADKLive(t *testing.T) {
 			if fmt.Sprint(executed["lookup_probe"]) != "[probe-123]" || fmt.Sprint(executed["audit_probe"]) != "[audit-456]" {
 				t.Fatalf("unexpected executed calls: %v", executed)
 			}
+			if target != "" || route.Name == "azure-native" {
+				for _, provider := range []string{route.Provider, target} {
+					if provider != "" {
+						checkLiveDiscoveryMetadata(t, capture.calls, provider)
+					}
+				}
+				return // The Azure and cross-provider cases verify replay, independent of cache hits.
+			}
 			hits := 0
 			for _, row := range recorder.Rows {
 				if u, ok := row["usage"].(*genai.GenerateContentResponseUsageMetadata); ok && u != nil && u.CachedContentTokenCount > 0 {
@@ -243,5 +292,25 @@ func TestNativeDiscoveryADKLive(t *testing.T) {
 				t.Fatalf("insufficient cache reuse evidence: hits=%d rows=%d", hits, len(recorder.Rows))
 			}
 		})
+	}
+}
+
+func checkLiveDiscoveryMetadata(t *testing.T, calls []map[string]any, provider string) {
+	t.Helper()
+	var search, lookup bool
+	for _, call := range calls {
+		metadata, _ := call["providerMetadata"].(map[string]any)
+		fields, _ := metadata[provider].(map[string]any)
+		switch call["toolName"] {
+		case "search_tools":
+			id, _ := fields["itemId"].(string)
+			search = search || strings.HasPrefix(id, "tsc")
+		case "lookup_probe", "audit_probe":
+			namespace, _ := fields["namespace"].(string)
+			lookup = lookup || strings.HasPrefix(namespace, "adk_discovery_")
+		}
+	}
+	if !search || !lookup {
+		t.Fatalf("%s response metadata: search item ID = %t, discovered tool namespace = %t", provider, search, lookup)
 	}
 }

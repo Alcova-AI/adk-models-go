@@ -51,3 +51,36 @@ func TestAnthropicVercelFeedbackFirstRepeatAndEmpty(t *testing.T) {
 		t.Fatal("ADK history mutated")
 	}
 }
+
+func TestOpenAIVercelReplaysDiscoveryForBothProviders(t *testing.T) {
+	plan, _ := fixture(t, "openai", false)
+	plan.NativeCalls = map[string]map[string]any{
+		"call_saved":  {"item_id": "tsc_saved"},
+		"call_lookup": {"namespace": "adk_discovery_lookup"},
+	}
+	options := protocol.CallOptions{Prompt: []protocol.Message{{Role: "assistant", Content: []protocol.Part{
+		{Type: "tool-call", ToolCallID: "call_saved", ToolName: plan.Catalog.SearchTool},
+		{Type: "tool-call", ToolCallID: "call_legacy", ToolName: plan.Catalog.SearchTool},
+		{Type: "tool-call", ToolCallID: "call_lookup", ToolName: "lookup"},
+	}}}}
+	if err := plan.VercelWire(&options); err != nil {
+		t.Fatal(err)
+	}
+	parts := options.Prompt[0].Content.([]protocol.Part)
+	for _, provider := range []string{"openai", "azure"} {
+		if id := parts[0].ProviderOptions[provider]["itemId"]; id != "tsc_saved" {
+			t.Errorf("%s saved item ID = %v", provider, id)
+		}
+		if id := parts[1].ProviderOptions[provider]["itemId"]; id != plan.SearchID("call_legacy") {
+			t.Errorf("%s legacy item ID = %v", provider, id)
+		}
+		if namespace := parts[2].ProviderOptions[provider]["namespace"]; namespace != "adk_discovery_lookup" {
+			t.Errorf("%s namespace = %v", provider, namespace)
+		}
+	}
+	for _, part := range parts[:2] {
+		if part.Input.(map[string]any)["call_id"] != part.ToolCallID {
+			t.Errorf("search call ID changed: %+v", part)
+		}
+	}
+}

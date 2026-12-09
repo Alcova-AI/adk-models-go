@@ -23,18 +23,26 @@ func Options(cfg adkmodels.VercelConfig, f family.Family, level genai.ThinkingLe
 	}
 	result := Clone(cfg.ProviderOptions)
 	values := familyOptions(f, mapped, include, openAI)
-	existing := result[string(f)]
-	if existing == nil {
-		existing = make(map[string]any)
+	namespaces := []string{string(f)}
+	// Azure Responses falls back to the entire openai options object only
+	// when no azure options were supplied. Keep typed defaults in either case.
+	if f == family.OpenAI && result["azure"] != nil {
+		namespaces = append(namespaces, "azure")
 	}
-	for k, v := range values {
-		if _, ok := existing[k]; ok {
-			return nil, fmt.Errorf("provider option %s.%s conflicts with a typed setting", f, k)
+	for _, namespace := range namespaces {
+		existing := result[namespace]
+		if existing == nil {
+			existing = make(map[string]any)
 		}
-		existing[k] = v
-	}
-	if len(existing) > 0 {
-		result[string(f)] = existing
+		for key, value := range values {
+			if _, exists := existing[key]; exists {
+				return nil, fmt.Errorf("provider option %s.%s conflicts with a typed setting", namespace, key)
+			}
+			existing[key] = value
+		}
+		if len(existing) > 0 {
+			result[namespace] = existing
+		}
 	}
 	encoded, err := gatewayOptions(cfg)
 	if err != nil {

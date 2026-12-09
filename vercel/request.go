@@ -103,7 +103,7 @@ func convertContents(contents []*genai.Content) ([]protocol.Message, error) {
 						options["phase"] = metadata.Phase
 					}
 					if len(options) > 0 {
-						text.ProviderOptions = protocol.ProviderOptions{"openai": options}
+						text.ProviderOptions = protocol.OpenAIResponsesOptions(options)
 					}
 				}
 				// The native OpenAI converter treats each text part as a message.
@@ -482,6 +482,8 @@ func decodeReasoningPart(signature []byte) (protocol.Part, error) {
 	if err := json.Unmarshal(signature[len(reasoningSignaturePrefix):], &result); err != nil {
 		return protocol.Part{}, fmt.Errorf("vercel: decode reasoning state: %w", err)
 	}
+	// Encrypted reasoning is tied to the provider that generated it.
+	// Keep its original key so another provider can skip it during replay.
 	return result, nil
 }
 
