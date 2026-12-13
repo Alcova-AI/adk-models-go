@@ -6,6 +6,7 @@ package adkvercel
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	converters "github.com/Alcova-AI/adk-models-go/internal/openaiconvert"
 	"io"
@@ -115,6 +116,48 @@ func TestGenerateUsesNativeV4Contract(t *testing.T) {
 	}
 	if metadata.CostUSD == nil || *metadata.CostUSD != 0.0123 || metadata.CacheWriteInputTokens != 10 {
 		t.Errorf("cost/cache metadata = %#v", metadata)
+	}
+}
+
+func TestGenerateRejectsUnsupportedOutputParts(t *testing.T) {
+	for _, kind := range []string{"custom", "tool-approval-request"} {
+		for _, stream := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/stream=%t", kind, stream), func(t *testing.T) {
+				transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					part := fmt.Sprintf(`{"type":%q}`, kind)
+					if stream {
+						body := `data: {"type":"text-delta","id":"text_1","delta":"partial"}` + "\n\n" +
+							"data: " + part + "\n\n" + `data: {"type":"finish","finishReason":{"unified":"stop"}}` + "\n\n"
+						res := jsonResponse(req, body)
+						res.Header.Set("Content-Type", "text/event-stream")
+						return res, nil
+					}
+					return jsonResponse(req, `{"content":[{"type":"text","text":"partial"},`+part+`],"finishReason":{"unified":"stop"}}`), nil
+				})
+				llm, err := NewModel(Config{APIKey: "test", HTTPClient: &http.Client{Transport: transport}, Model: adkmodels.ModelConfig{CanonicalModel: "gpt-5.6-luna"}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				req := &model.LLMRequest{Contents: []*genai.Content{genai.NewContentFromText("ask", genai.RoleUser)}}
+				var partials, failures int
+				for response, err := range llm.GenerateContent(t.Context(), req, stream) {
+					if err != nil {
+						if response != nil || !strings.Contains(err.Error(), fmt.Sprintf("%q", kind)) || (stream && !errors.Is(err, ErrUnknownStreamPart)) {
+							t.Fatalf("expected an error for %s, got response %v and error %v", kind, response, err)
+						}
+						failures++
+						continue
+					}
+					if !stream || failures != 0 || response == nil || !response.Partial || response.TurnComplete {
+						t.Fatalf("received a successful response for unsupported output %s: %v", kind, response)
+					}
+					partials++
+				}
+				if failures != 1 || (stream && partials != 1) {
+					t.Fatalf("got %d partial responses and %d errors", partials, failures)
+				}
+			})
+		}
 	}
 }
 
