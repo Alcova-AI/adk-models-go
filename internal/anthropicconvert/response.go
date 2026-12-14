@@ -50,9 +50,7 @@ func MessageToLLMResponse(msg *anthropic.Message) (*model.LLMResponse, error) {
 		if err != nil {
 			return nil, fmt.Errorf("failed to convert content block: %w", err)
 		}
-		if part != nil {
-			content.Parts = append(content.Parts, part)
-		}
+		content.Parts = append(content.Parts, part)
 		// Collect citations from text blocks
 		if textBlock, ok := block.AsAny().(anthropic.TextBlock); ok {
 			if citations := textCitationsToSlice(textBlock.Citations); len(citations) > 0 {
@@ -124,7 +122,7 @@ func SalvageInterruptedMessage(msg *anthropic.Message) InterruptedContent {
 		}
 
 		part, err := ContentBlockToGenaiPart(block)
-		if err != nil || part == nil {
+		if err != nil {
 			continue
 		}
 		out.Parts = append(out.Parts, part)
@@ -231,8 +229,7 @@ func ContentBlockToGenaiPart(block anthropic.ContentBlockUnion) (*genai.Part, er
 		return webSearchResultToFunctionResponse(variant), nil
 
 	default:
-		// Unknown block type - skip
-		return nil, nil
+		return nil, fmt.Errorf("unsupported content block type %q", block.Type)
 	}
 }
 
