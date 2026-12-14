@@ -383,6 +383,59 @@ func TestGenerateStream_NoRetryAfterPartialOutput(t *testing.T) {
 	}
 }
 
+func TestGenerateContent_RejectsUnsupportedContentBlocks(t *testing.T) {
+	// container_upload is known to the SDK but not convertible; future_block is
+	// unknown to the SDK. Neither may be dropped from a successful response.
+	for _, kind := range []string{"container_upload", "future_block"} {
+		for _, stream := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/stream=%t", kind, stream), func(t *testing.T) {
+				block := fmt.Sprintf(`{"type":%q,"file_id":"file_1"}`, kind)
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if !stream {
+						w.Header().Set("Content-Type", "application/json")
+						_, _ = io.WriteString(w, `{"id":"msg_1","type":"message","role":"assistant","model":"claude-haiku-4-5",`+
+							`"content":[{"type":"text","text":"Hi"},`+block+`],"stop_reason":"end_turn","usage":{"input_tokens":3,"output_tokens":2}}`)
+						return
+					}
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = io.WriteString(w, sseFromPayloads(t, []string{
+						`{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-haiku-4-5","content":[],"stop_reason":null,"usage":{"input_tokens":3,"output_tokens":0}}}`,
+						`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+						`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hi"}}`,
+						`{"type":"content_block_stop","index":0}`,
+						`{"type":"content_block_start","index":1,"content_block":` + block + `}`,
+						`{"type":"content_block_stop","index":1}`,
+						`{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":2}}`,
+						`{"type":"message_stop"}`,
+					}))
+				}))
+				t.Cleanup(srv.Close)
+				m, _ := newStreamTestModel(t, srv.URL)
+
+				var pairs []streamPair
+				for resp, err := range m.GenerateContent(t.Context(), &model.LLMRequest{}, stream) {
+					pairs = append(pairs, streamPair{resp, err})
+				}
+
+				want := 1
+				if stream {
+					want = 2 // the text delta, then the error; never a final response
+				}
+				if len(pairs) != want {
+					t.Fatalf("len(pairs) = %d, want %d", len(pairs), want)
+				}
+				if stream && (pairs[0].err != nil || !pairs[0].resp.Partial || pairs[0].resp.Content.Parts[0].Text != "Hi") {
+					t.Fatalf("pairs[0] = %+v, want partial 'Hi' delta", pairs[0])
+				}
+				last := pairs[len(pairs)-1]
+				if last.resp != nil || last.err == nil || !strings.Contains(last.err.Error(), fmt.Sprintf("%q", kind)) {
+					t.Fatalf("last pair = %+v, want an error naming %q and no response", last, kind)
+				}
+			})
+		}
+	}
+}
+
 func TestGenerateStream_NoRetryAfterThinkingOutput(t *testing.T) {
 	srv, requests := newSSEServer(t, thinkingThenOverloadSSE)
 	m, sleeps := newStreamTestModel(t, srv.URL)

@@ -30,14 +30,13 @@ func convertGenerateResult(result protocol.GenerateResult, includeThoughts bool)
 			if source := webSource(output.SourceType, output.URL, output.Title); source != nil {
 				sources = append(sources, source)
 			}
+			continue
 		}
 		part, err := convertOutputPart(output, includeThoughts)
 		if err != nil {
 			return nil, err
 		}
-		if part != nil {
-			parts = append(parts, part)
-		}
+		parts = append(parts, part)
 	}
 	response := &model.LLMResponse{
 		Content:      &genai.Content{Role: string(genai.RoleModel), Parts: parts},
@@ -100,8 +99,6 @@ func convertOutputPart(output protocol.OutputPart, includeThoughts bool) (*genai
 		return &genai.Part{FunctionResponse: &genai.FunctionResponse{ID: output.ToolCallID, Name: output.ToolName, Response: map[string]any{"result": output.Result}}}, nil
 	case "file", "reasoning-file":
 		return outputFile(output)
-	case "source", "custom", "tool-approval-request":
-		return nil, nil
 	default:
 		return nil, fmt.Errorf("vercel: unsupported Language Model V4 content type %q", output.Type)
 	}

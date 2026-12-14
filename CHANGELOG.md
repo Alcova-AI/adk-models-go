@@ -1,5 +1,12 @@
 # Changelog
 
+## [v0.1.15] - Reject unsupported output
+
+### Fixed
+
+- Return an error when Vercel returns a `tool-approval-request` or `custom` output part, instead of dropping it and reporting a successful generation. Streams may already have delivered partial text, but no longer finish successfully after the error.
+- Return an error when the direct Anthropic adapter receives a content block it cannot convert, such as `container_upload` or a block type the SDK does not know, instead of skipping it. Salvaging an interrupted reply still skips unconvertible blocks.
+
 ## [v0.1.14] - Azure native tool discovery replay
 
 ### Fixed
