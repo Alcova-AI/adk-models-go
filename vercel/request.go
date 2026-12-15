@@ -56,6 +56,14 @@ func buildCallOptions(req *model.LLMRequest, defaultMaxTokens int32) (protocol.C
 
 func convertContents(contents []*genai.Content) ([]protocol.Message, error) {
 	var messages []protocol.Message
+	var toolParts []protocol.Part
+	flushTools := func() {
+		if len(toolParts) == 0 {
+			return
+		}
+		messages = append(messages, protocol.Message{Role: "tool", Content: toolParts})
+		toolParts = nil
+	}
 	tracker := callTracker{}
 	for _, content := range contents {
 		if content == nil || len(content.Parts) == 0 {
@@ -81,6 +89,7 @@ func convertContents(contents []*genai.Content) ([]protocol.Message, error) {
 			case part == nil:
 				continue
 			case part.Thought && len(part.ThoughtSignature) > 0:
+				flushTools()
 				reasoning, err := decodeReasoningPart(part.ThoughtSignature)
 				if err != nil {
 					return nil, err
@@ -89,6 +98,7 @@ func convertContents(contents []*genai.Content) ([]protocol.Message, error) {
 			case part.Thought:
 				continue
 			case part.Text != "" || (role == "assistant" && metadata != (converters.MessageMetadata{})):
+				flushTools()
 				text := protocol.Part{Type: "text", Text: part.Text}
 				if role == "assistant" {
 					if len(parts) > 0 && metadata != textMetadata {
@@ -114,18 +124,21 @@ func convertContents(contents []*genai.Content) ([]protocol.Message, error) {
 					parts = append(parts, text)
 				}
 			case part.InlineData != nil:
+				flushTools()
 				file, err := inlineFile(part.InlineData)
 				if err != nil {
 					return nil, err
 				}
 				parts = append(parts, file)
 			case part.FileData != nil:
+				flushTools()
 				file, err := remoteFile(part.FileData)
 				if err != nil {
 					return nil, err
 				}
 				parts = append(parts, file)
 			case part.FunctionCall != nil:
+				flushTools()
 				call, err := tracker.functionCall(part.FunctionCall)
 				if err != nil {
 					return nil, err
@@ -137,14 +150,14 @@ func convertContents(contents []*genai.Content) ([]protocol.Message, error) {
 				if err != nil {
 					return nil, err
 				}
-				parts = append(parts, output)
-				flush("tool")
+				toolParts = append(toolParts, output)
 			default:
 				return nil, fmt.Errorf("vercel: unsupported content part")
 			}
 		}
 		flush(role)
 	}
+	flushTools()
 	return messages, nil
 }
 

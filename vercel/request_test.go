@@ -234,3 +234,92 @@ func TestNativeLegacyReasoningReplayKeepsOriginatingProvider(t *testing.T) {
 		})
 	}
 }
+
+func TestConvertContentsBatchesContiguousFunctionResponses(t *testing.T) {
+	t.Run("parallel function responses in one content become one tool message", func(t *testing.T) {
+		contents := []*genai.Content{
+			{Role: genai.RoleUser, Parts: []*genai.Part{{Text: "Read both files and load the skill"}}},
+			{Role: genai.RoleModel, Parts: []*genai.Part{
+				{FunctionCall: &genai.FunctionCall{ID: "c1", Name: "filestore_read", Args: map[string]any{"path": "/a"}}},
+				{FunctionCall: &genai.FunctionCall{ID: "c2", Name: "filestore_read", Args: map[string]any{"path": "/b"}}},
+				{FunctionCall: &genai.FunctionCall{ID: "c3", Name: "load_skill", Args: map[string]any{"name": "documents"}}},
+			}},
+			{Role: genai.RoleUser, Parts: []*genai.Part{
+				{FunctionResponse: &genai.FunctionResponse{ID: "c1", Name: "filestore_read", Response: map[string]any{"ok": true}}},
+				{FunctionResponse: &genai.FunctionResponse{ID: "c2", Name: "filestore_read", Response: map[string]any{"ok": true}}},
+				{FunctionResponse: &genai.FunctionResponse{ID: "c3", Name: "load_skill", Response: map[string]any{"ok": true}}},
+			}},
+		}
+		messages, err := convertContents(contents)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(messages) != 3 {
+			t.Fatalf("want 3 messages (user, assistant, single tool), got %d: %#v", len(messages), messages)
+		}
+		if messages[2].Role != "tool" {
+			t.Fatalf("messages[2].Role = %q, want tool", messages[2].Role)
+		}
+		parts := messages[2].Content.([]protocol.Part)
+		if len(parts) != 3 || parts[0].ToolCallID != "c1" || parts[1].ToolCallID != "c2" || parts[2].ToolCallID != "c3" {
+			t.Fatalf("tool parts = %#v", parts)
+		}
+	})
+
+	t.Run("consecutive function-response contents merge into one tool message", func(t *testing.T) {
+		contents := []*genai.Content{
+			{Role: genai.RoleModel, Parts: []*genai.Part{
+				{FunctionCall: &genai.FunctionCall{ID: "c1", Name: "first", Args: map[string]any{}}},
+				{FunctionCall: &genai.FunctionCall{ID: "c2", Name: "second", Args: map[string]any{}}},
+			}},
+			{Role: genai.RoleUser, Parts: []*genai.Part{
+				{FunctionResponse: &genai.FunctionResponse{ID: "c1", Name: "first", Response: map[string]any{"v": 1}}},
+			}},
+			{Role: genai.RoleUser, Parts: []*genai.Part{
+				{FunctionResponse: &genai.FunctionResponse{ID: "c2", Name: "second", Response: map[string]any{"v": 2}}},
+			}},
+		}
+		messages, err := convertContents(contents)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(messages) != 2 || messages[1].Role != "tool" {
+			t.Fatalf("want 2 messages (assistant, single tool), got %#v", messages)
+		}
+		parts := messages[1].Content.([]protocol.Part)
+		if len(parts) != 2 || parts[0].ToolCallID != "c1" || parts[1].ToolCallID != "c2" {
+			t.Fatalf("tool parts = %#v", parts)
+		}
+	})
+
+	t.Run("interleaved user media or text flushes tool message cleanly in order", func(t *testing.T) {
+		contents := []*genai.Content{
+			{Role: genai.RoleModel, Parts: []*genai.Part{
+				{FunctionCall: &genai.FunctionCall{ID: "c1", Name: "read_img", Args: map[string]any{}}},
+				{FunctionCall: &genai.FunctionCall{ID: "c2", Name: "read_csv", Args: map[string]any{}}},
+			}},
+			{Role: genai.RoleUser, Parts: []*genai.Part{
+				{FunctionResponse: &genai.FunctionResponse{ID: "c1", Name: "read_img", Response: map[string]any{"ok": true}}},
+				{FunctionResponse: &genai.FunctionResponse{ID: "c2", Name: "read_csv", Response: map[string]any{"ok": true}}},
+				{InlineData: &genai.Blob{Data: []byte("png"), MIMEType: "image/png"}},
+			}},
+			{Role: genai.RoleModel, Parts: []*genai.Part{{Text: "Done"}}},
+		}
+		messages, err := convertContents(contents)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(messages) != 4 {
+			t.Fatalf("want 4 messages (assistant, tool, user-media, assistant), got %d: %#v", len(messages), messages)
+		}
+		if messages[0].Role != "assistant" || messages[1].Role != "tool" || messages[2].Role != "user" || messages[3].Role != "assistant" {
+			t.Fatalf("unexpected role order: %q, %q, %q, %q", messages[0].Role, messages[1].Role, messages[2].Role, messages[3].Role)
+		}
+		if len(messages[1].Content.([]protocol.Part)) != 2 {
+			t.Fatalf("expected 2 batched tool results, got %#v", messages[1].Content)
+		}
+		if len(messages[2].Content.([]protocol.Part)) != 1 || messages[2].Content.([]protocol.Part)[0].Type != "file" {
+			t.Fatalf("expected trailing inline file in user message, got %#v", messages[2].Content)
+		}
+	})
+}
