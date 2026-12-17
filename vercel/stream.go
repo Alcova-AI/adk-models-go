@@ -106,8 +106,16 @@ func (s *streamState) initialize() {
 func (s *streamState) convert(part protocol.StreamPart, includeThoughts bool) (*model.LLMResponse, bool, error) {
 	s.initialize()
 	switch part.Type {
-	case "stream-start", "tool-input-start", "tool-input-delta", "tool-input-end", "raw":
+	case "stream-start", "ping", "tool-input-start", "tool-input-delta", "tool-input-end", "raw":
 		return nil, false, nil
+	case "custom":
+		if isMetadataOnlyCustomPart(part.Kind) {
+			return nil, false, nil
+		}
+		if part.Kind != "" {
+			return nil, false, fmt.Errorf("%w %q (kind %q)", ErrUnknownStreamPart, part.Type, part.Kind)
+		}
+		return nil, false, fmt.Errorf("%w %q", ErrUnknownStreamPart, part.Type)
 	case "source":
 		if source := webSource(part.SourceType, part.URL, part.Title); source != nil {
 			s.sources = append(s.sources, source)

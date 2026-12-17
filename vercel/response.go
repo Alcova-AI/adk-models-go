@@ -32,6 +32,9 @@ func convertGenerateResult(result protocol.GenerateResult, includeThoughts bool)
 			}
 			continue
 		}
+		if output.Type == "custom" && isMetadataOnlyCustomPart(output.Kind) {
+			continue
+		}
 		part, err := convertOutputPart(output, includeThoughts)
 		if err != nil {
 			return nil, err
@@ -99,9 +102,28 @@ func convertOutputPart(output protocol.OutputPart, includeThoughts bool) (*genai
 		return &genai.Part{FunctionResponse: &genai.FunctionResponse{ID: output.ToolCallID, Name: output.ToolName, Response: map[string]any{"result": output.Result}}}, nil
 	case "file", "reasoning-file":
 		return outputFile(output)
+	case "custom":
+		if output.Kind != "" {
+			return nil, fmt.Errorf("vercel: unsupported Language Model V4 content type %q (kind %q)", output.Type, output.Kind)
+		}
+		return nil, fmt.Errorf("vercel: unsupported Language Model V4 content type %q", output.Type)
 	default:
 		return nil, fmt.Errorf("vercel: unsupported Language Model V4 content type %q", output.Type)
 	}
+}
+
+// isMetadataOnlyCustomPart reports whether a Language Model V4 custom part
+// carries only lifecycle metadata and neither model output nor replayable
+// provider state.
+//
+// @ai-sdk/anthropic emits "anthropic.message_start" unconditionally on every
+// streaming Anthropic and Bedrock turn with initial message metadata and
+// partial usage that response-metadata and finish supersede; prompt replay
+// ignores it. Other custom kinds (such as "anthropic.container_upload",
+// "anthropic.fallback", and "openai.compaction") carry output or replayable
+// state and remain rejected until supported.
+func isMetadataOnlyCustomPart(kind string) bool {
+	return kind == "anthropic.message_start"
 }
 
 func outputFile(output protocol.OutputPart) (*genai.Part, error) {

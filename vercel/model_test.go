@@ -120,19 +120,29 @@ func TestGenerateUsesNativeV4Contract(t *testing.T) {
 }
 
 func TestGenerateRejectsUnsupportedOutputParts(t *testing.T) {
-	for _, kind := range []string{"custom", "tool-approval-request"} {
+	cases := []struct {
+		name         string
+		partJSON     string
+		wantContains []string
+	}{
+		{name: "custom", partJSON: `{"type":"custom"}`, wantContains: []string{`"custom"`}},
+		{name: "custom-container-upload", partJSON: `{"type":"custom","kind":"anthropic.container_upload","providerMetadata":{"anthropic":{"fileId":"file_1"}}}`, wantContains: []string{`"custom"`, `"anthropic.container_upload"`}},
+		{name: "custom-fallback", partJSON: `{"type":"custom","kind":"anthropic.fallback"}`, wantContains: []string{`"custom"`, `"anthropic.fallback"`}},
+		{name: "custom-openai-compaction", partJSON: `{"type":"custom","kind":"openai.compaction"}`, wantContains: []string{`"custom"`, `"openai.compaction"`}},
+		{name: "tool-approval-request", partJSON: `{"type":"tool-approval-request"}`, wantContains: []string{`"tool-approval-request"`}},
+	}
+	for _, tc := range cases {
 		for _, stream := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/stream=%t", kind, stream), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s/stream=%t", tc.name, stream), func(t *testing.T) {
 				transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
-					part := fmt.Sprintf(`{"type":%q}`, kind)
 					if stream {
 						body := `data: {"type":"text-delta","id":"text_1","delta":"partial"}` + "\n\n" +
-							"data: " + part + "\n\n" + `data: {"type":"finish","finishReason":{"unified":"stop"}}` + "\n\n"
+							"data: " + tc.partJSON + "\n\n" + `data: {"type":"finish","finishReason":{"unified":"stop"}}` + "\n\n"
 						res := jsonResponse(req, body)
 						res.Header.Set("Content-Type", "text/event-stream")
 						return res, nil
 					}
-					return jsonResponse(req, `{"content":[{"type":"text","text":"partial"},`+part+`],"finishReason":{"unified":"stop"}}`), nil
+					return jsonResponse(req, `{"content":[{"type":"text","text":"partial"},`+tc.partJSON+`],"finishReason":{"unified":"stop"}}`), nil
 				})
 				llm, err := NewModel(Config{APIKey: "test", HTTPClient: &http.Client{Transport: transport}, Model: adkmodels.ModelConfig{CanonicalModel: "gpt-5.6-luna"}})
 				if err != nil {
@@ -142,14 +152,19 @@ func TestGenerateRejectsUnsupportedOutputParts(t *testing.T) {
 				var partials, failures int
 				for response, err := range llm.GenerateContent(t.Context(), req, stream) {
 					if err != nil {
-						if response != nil || !strings.Contains(err.Error(), fmt.Sprintf("%q", kind)) || (stream && !errors.Is(err, ErrUnknownStreamPart)) {
-							t.Fatalf("expected an error for %s, got response %v and error %v", kind, response, err)
+						if response != nil || (stream && !errors.Is(err, ErrUnknownStreamPart)) {
+							t.Fatalf("expected an error for %s, got response %v and error %v", tc.name, response, err)
+						}
+						for _, want := range tc.wantContains {
+							if !strings.Contains(err.Error(), want) {
+								t.Fatalf("error %q missing %s", err.Error(), want)
+							}
 						}
 						failures++
 						continue
 					}
 					if !stream || failures != 0 || response == nil || !response.Partial || response.TurnComplete {
-						t.Fatalf("received a successful response for unsupported output %s: %v", kind, response)
+						t.Fatalf("received a successful response for unsupported output %s: %v", tc.name, response)
 					}
 					partials++
 				}
@@ -158,6 +173,50 @@ func TestGenerateRejectsUnsupportedOutputParts(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestGenerateIgnoresAnthropicMessageStartAndPing(t *testing.T) {
+	messageStart := `{"type":"custom","kind":"anthropic.message_start","providerMetadata":{"anthropic":{"id":"msg_1","model":"claude-opus-5-5","usage":{"input_tokens":10}}}}`
+	for _, stream := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {
+			transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if stream {
+					body := strings.Join([]string{
+						`data: {"type":"stream-start","warnings":[]}`,
+						`data: {"type":"response-metadata","id":"msg_1","modelId":"claude-opus-5-5"}`,
+						"data: " + messageStart,
+						`data: {"type":"ping"}`,
+						`data: {"type":"text-start","id":"text_1"}`,
+						`data: {"type":"text-delta","id":"text_1","delta":"hello"}`,
+						`data: {"type":"text-end","id":"text_1"}`,
+						`data: {"type":"finish","finishReason":{"unified":"stop"},"usage":{"inputTokens":{"total":10},"outputTokens":{"total":2}}}`,
+						"",
+					}, "\n\n")
+					res := jsonResponse(req, body)
+					res.Header.Set("Content-Type", "text/event-stream")
+					return res, nil
+				}
+				return jsonResponse(req, `{"content":[`+messageStart+`,{"type":"text","text":"hello"}],"finishReason":{"unified":"stop"},"usage":{"inputTokens":{"total":10},"outputTokens":{"total":2}}}`), nil
+			})
+			llm, err := NewModel(Config{APIKey: "test", HTTPClient: &http.Client{Transport: transport}, Model: adkmodels.ModelConfig{CanonicalModel: "claude-opus-5.5", RequestModel: "anthropic/claude-opus-5.5"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := &model.LLMRequest{Contents: []*genai.Content{genai.NewContentFromText("hi", genai.RoleUser)}}
+			var final *model.LLMResponse
+			for resp, err := range llm.GenerateContent(t.Context(), req, stream) {
+				if err != nil {
+					t.Fatalf("GenerateContent() error = %v", err)
+				}
+				if resp != nil && resp.TurnComplete {
+					final = resp
+				}
+			}
+			if final == nil || final.Content == nil || len(final.Content.Parts) != 1 || final.Content.Parts[0].Text != "hello" {
+				t.Fatalf("final response = %#v, want single text part 'hello'", final)
+			}
+		})
 	}
 }
 

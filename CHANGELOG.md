@@ -1,5 +1,11 @@
 # Changelog
 
+## [v0.1.17] - Allow Anthropic message-start and ping stream parts on Vercel
+
+### Fixed
+
+- Ignore Language Model V4 `custom` parts with kind `anthropic.message_start` (emitted unconditionally on every Anthropic and Bedrock stream for initial lifecycle metadata) and `ping` keep-alive stream parts on the native Vercel adapter, while continuing to reject all other unsupported `custom` kinds (such as `anthropic.container_upload`, `anthropic.fallback`, and `openai.compaction`) with errors naming the kind.
+
 ## [v0.1.16] - Batch parallel Vercel tool responses
 
 ### Fixed
