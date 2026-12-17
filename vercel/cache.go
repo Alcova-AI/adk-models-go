@@ -150,7 +150,7 @@ func mergeProviderOptions(existing, additions protocol.ProviderOptions) protocol
 	if len(additions) == 0 {
 		return existing
 	}
-	result := make(protocol.ProviderOptions, len(existing)+len(additions))
+	result := make(protocol.ProviderOptions)
 	for ns, values := range existing {
 		result[ns] = maps.Clone(values)
 	}
