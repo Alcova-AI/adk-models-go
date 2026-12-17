@@ -119,6 +119,87 @@ func TestGenerateUsesNativeV4Contract(t *testing.T) {
 	}
 }
 
+func TestAnthropicRawCacheCreationTTLBreakdown(t *testing.T) {
+	t.Run("non-streaming", func(t *testing.T) {
+		transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			return jsonResponse(request, `{
+				"content":[{"type":"text","text":"ok"}],
+				"finishReason":{"unified":"stop","raw":"end_turn"},
+				"usage":{
+					"inputTokens":{"total":2765,"noCache":4,"cacheRead":0,"cacheWrite":2761},
+					"outputTokens":{"total":5,"text":5,"reasoning":0},
+					"raw":{"cache_creation_input_tokens":2761,"cache_creation":{"ephemeral_5m_input_tokens":8,"ephemeral_1h_input_tokens":2753}}
+				},
+				"providerMetadata":{"gateway":{"generationId":"gen_nonstream","cost":"0","routing":{"resolvedProvider":"bedrock"}}}
+			}`), nil
+		})
+		llm, err := NewModel(Config{Model: adkmodels.ModelConfig{CanonicalModel: "claude-opus-5-5", RequestModel: "anthropic/claude-opus-5.5"}, APIKey: "key", HTTPClient: &http.Client{Transport: transport}})
+		if err != nil {
+			t.Fatalf("NewModel() error = %v", err)
+		}
+		var response *model.LLMResponse
+		for value, err := range llm.GenerateContent(t.Context(), &model.LLMRequest{Contents: []*genai.Content{genai.NewContentFromText("hi", genai.RoleUser)}}, false) {
+			if err != nil {
+				t.Fatalf("GenerateContent() error = %v", err)
+			}
+			response = value
+		}
+		meta, ok := adkmodels.MetadataFromResponse(response)
+		if !ok {
+			t.Fatal("missing metadata")
+		}
+		if meta.CacheWriteInputTokens != 2761 || meta.CacheCreation5mInputTokens != 8 || meta.CacheCreation1hInputTokens != 2753 {
+			t.Fatalf("cache write metadata = (total=%d 5m=%d 1h=%d), want (2761, 8, 2753)", meta.CacheWriteInputTokens, meta.CacheCreation5mInputTokens, meta.CacheCreation1hInputTokens)
+		}
+	})
+
+	t.Run("streaming", func(t *testing.T) {
+		transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			stream := strings.Join([]string{
+				`data: {"type":"response-metadata","id":"msg_1","modelId":"claude-opus-5-5"}`,
+				`data: {"type":"text-start","id":"text_1"}`,
+				`data: {"type":"text-delta","id":"text_1","delta":"ok"}`,
+				`data: {"type":"text-end","id":"text_1"}`,
+				`data: {"type":"finish","finishReason":{"unified":"stop","raw":"end_turn"},"usage":{"inputTokens":{"total":2765,"noCache":4,"cacheRead":0,"cacheWrite":2761},"outputTokens":{"total":5,"text":5,"reasoning":0},"raw":{"cache_creation_input_tokens":2761,"cache_creation":{"ephemeral_5m_input_tokens":8,"ephemeral_1h_input_tokens":2753}}},"providerMetadata":{"gateway":{"generationId":"gen_stream","cost":"0","routing":{"resolvedProvider":"bedrock"}}}}`,
+				"",
+			}, "\n\n")
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(stream)), Request: request}, nil
+		})
+		llm, err := NewModel(Config{Model: adkmodels.ModelConfig{CanonicalModel: "claude-opus-5-5", RequestModel: "anthropic/claude-opus-5.5"}, APIKey: "key", HTTPClient: &http.Client{Transport: transport}})
+		if err != nil {
+			t.Fatalf("NewModel() error = %v", err)
+		}
+		var final *model.LLMResponse
+		for value, err := range llm.GenerateContent(t.Context(), &model.LLMRequest{Contents: []*genai.Content{genai.NewContentFromText("hi", genai.RoleUser)}}, true) {
+			if err != nil {
+				t.Fatalf("GenerateContent() error = %v", err)
+			}
+			final = value
+		}
+		meta, ok := adkmodels.MetadataFromResponse(final)
+		if !ok {
+			t.Fatal("missing metadata")
+		}
+		if meta.CacheWriteInputTokens != 2761 || meta.CacheCreation5mInputTokens != 8 || meta.CacheCreation1hInputTokens != 2753 {
+			t.Fatalf("cache write metadata = (total=%d 5m=%d 1h=%d), want (2761, 8, 2753)", meta.CacheWriteInputTokens, meta.CacheCreation5mInputTokens, meta.CacheCreation1hInputTokens)
+		}
+	})
+
+	t.Run("ignores missing or malformed raw cache_creation", func(t *testing.T) {
+		got, ok := responseMetadata(nil, protocol.Usage{
+			Raw: map[string]any{
+				"cache_creation": map[string]any{
+					"ephemeral_5m_input_tokens": -5,
+					"ephemeral_1h_input_tokens": 1.5,
+				},
+			},
+		})
+		if ok || got.CacheWriteInputTokens != 0 || got.CacheCreation5mInputTokens != 0 || got.CacheCreation1hInputTokens != 0 {
+			t.Fatalf("responseMetadata() = (%+v, %t), want zero/false", got, ok)
+		}
+	})
+}
+
 func TestGenerateRejectsUnsupportedOutputParts(t *testing.T) {
 	cases := []struct {
 		name         string
