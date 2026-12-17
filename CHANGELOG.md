@@ -1,5 +1,11 @@
 # Changelog
 
+## [v0.1.16] - Batch parallel Vercel tool responses
+
+### Fixed
+
+- Batch contiguous `FunctionResponse` parts (within one `genai.Content` or across consecutive tool-response turns) into a single `role: "tool"` message on the native Vercel adapter, fixing Vertex Gemini 400 rejections on parallel tool calls whilst preserving ordering for interleaved user text and media.
+
 ## [v0.1.15] - Reject unsupported output
 
 ### Fixed
