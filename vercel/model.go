@@ -68,6 +68,12 @@ func NewModel(cfg Config) (model.LLM, error) {
 			return nil, err
 		}
 	}
+	if f == family.Anthropic {
+		if err := cfg.Model.PromptCaching.Anthropic.Validate(); err != nil {
+			return nil, err
+		}
+		cfg.Model.PromptCaching.Anthropic = cloneAnthropicPromptCaching(cfg.Model.PromptCaching.Anthropic)
+	}
 	requestModel := cfg.Model.RequestModel
 	if requestModel == "" {
 		requestModel = cfg.Model.CanonicalModel
@@ -157,7 +163,7 @@ func (m *gatewayModel) generateContent(ctx context.Context, req *model.LLMReques
 			return singleError(err)
 		}
 	}
-	if m.family != family.OpenAI {
+	if m.family != family.OpenAI && (m.family != family.Anthropic || m.config.PromptCaching.Anthropic.Mode != adkmodels.AnthropicPromptCacheManual) {
 		cache := vercelopenai.Options{SystemInstructionCacheOptions: cfg.SystemInstructionCacheOptions, ConversationHistoryCacheOptions: cfg.ConversationHistoryCacheOptions}
 		if err := cache.Apply(&options); err != nil {
 			return singleError(err)
@@ -169,6 +175,11 @@ func (m *gatewayModel) generateContent(ctx context.Context, req *model.LLMReques
 	}
 	if err = plan.VercelWire(&options); err != nil {
 		return singleError(err)
+	}
+	if m.family == family.Anthropic && m.config.PromptCaching.Anthropic.Mode == adkmodels.AnthropicPromptCacheManual {
+		if err := applyAnthropicPromptCaching(&options, m.config.PromptCaching.Anthropic, m.config.PromptCaching.SystemInstructionPartIndex != nil, cfg.SystemInstructionCacheOptions, cfg.ConversationHistoryCacheOptions); err != nil {
+			return singleError(err)
+		}
 	}
 	if stream {
 		return toolschema.RestoreOmissions(discovery.Responses(m.generateStream(ctx, options, includesThoughts(req)), plan), prepared)

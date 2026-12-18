@@ -1,5 +1,13 @@
 # Changelog
 
+## [v0.1.17] - Anthropic stream parts and prompt caching on Vercel
+
+### Fixed
+
+- Ignore Language Model V4 `custom` parts with kind `anthropic.message_start` (emitted unconditionally on every Anthropic and Bedrock stream for initial lifecycle metadata) and `ping` keep-alive stream parts on the native Vercel adapter, while continuing to reject all other unsupported `custom` kinds (such as `anthropic.container_upload`, `anthropic.fallback`, and `openai.compaction`) with errors naming the kind.
+- Apply `ModelConfig.PromptCaching.Anthropic` (`Tools`, `SystemInstruction`, `ConversationHistory`, and `Auto`) on the native Vercel adapter for Anthropic and Bedrock routes, placing `providerOptions.anthropic.cacheControl` breakpoints on the last non-deferred function tool, the selected system boundary, the last cacheable part of the penultimate non-system message (including tool-call and tool-result turns), and top-level provider options for auto caching.
+- Extract Anthropic's 5-minute and 1-hour cache-creation token breakdown (`usage.raw.cache_creation.ephemeral_{5m,1h}_input_tokens`) into `Metadata.CacheCreation5mInputTokens` and `Metadata.CacheCreation1hInputTokens` on native Vercel responses when present, matching the direct Anthropic adapter.
+
 ## [v0.1.16] - Batch parallel Vercel tool responses
 
 ### Fixed

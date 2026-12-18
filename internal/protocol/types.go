@@ -138,6 +138,7 @@ type OutputPart struct {
 	URL              string         `json:"url,omitempty"`
 	Title            string         `json:"title,omitempty"`
 	Type             string         `json:"type"`
+	Kind             string         `json:"kind,omitempty"`
 	Text             string         `json:"text,omitempty"`
 	Delta            string         `json:"delta,omitempty"`
 	ID               string         `json:"id,omitempty"`
@@ -186,6 +187,7 @@ type StreamPart struct {
 	URL              string         `json:"url,omitempty"`
 	Title            string         `json:"title,omitempty"`
 	Type             string         `json:"type"`
+	Kind             string         `json:"kind,omitempty"`
 	ID               string         `json:"id,omitempty"`
 	Delta            string         `json:"delta,omitempty"`
 	ToolName         string         `json:"toolName,omitempty"`
