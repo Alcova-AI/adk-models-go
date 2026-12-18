@@ -4,11 +4,26 @@
 package adkvercel
 
 import (
+	"fmt"
 	"maps"
 
 	adkmodels "github.com/Alcova-AI/adk-models-go"
 	"github.com/Alcova-AI/adk-models-go/internal/protocol"
 )
+
+func cloneAnthropicPromptCaching(cfg adkmodels.AnthropicPromptCachingConfig) adkmodels.AnthropicPromptCachingConfig {
+	cloneBP := func(bp *adkmodels.AnthropicCacheBreakpoint) *adkmodels.AnthropicCacheBreakpoint {
+		if bp == nil {
+			return nil
+		}
+		return new(*bp)
+	}
+	cfg.Auto = cloneBP(cfg.Auto)
+	cfg.SystemInstruction = cloneBP(cfg.SystemInstruction)
+	cfg.Tools = cloneBP(cfg.Tools)
+	cfg.ConversationHistory = cloneBP(cfg.ConversationHistory)
+	return cfg
+}
 
 // applyAnthropicPromptCaching projects AnthropicPromptCachingConfig onto a
 // Language Model V4 request after tool discovery has run.
@@ -22,9 +37,9 @@ func applyAnthropicPromptCaching(
 	hasSystemBoundary bool,
 	systemOverride protocol.ProviderOptions,
 	historyOverride protocol.ProviderOptions,
-) {
+) error {
 	if cfg.Mode != adkmodels.AnthropicPromptCacheManual {
-		return
+		return nil
 	}
 
 	// 1. Tools — last non-deferred function tool (Anthropic forbids cache_control
@@ -59,8 +74,12 @@ func applyAnthropicPromptCaching(
 
 	// 4. Auto — top-level providerOptions.anthropic.cacheControl.
 	if cfg.Auto != nil {
+		if _, exists := request.ProviderOptions["anthropic"]["cacheControl"]; exists {
+			return fmt.Errorf("provider option anthropic.cacheControl conflicts with typed caching")
+		}
 		request.ProviderOptions = mergeAnthropicCacheControl(request.ProviderOptions, anthropicCacheControl(cfg.Auto))
 	}
+	return nil
 }
 
 func isDeferredAnthropicTool(tool protocol.FunctionTool) bool {

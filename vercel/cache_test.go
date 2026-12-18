@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"reflect"
+	"strings"
 	"testing"
 
 	adkmodels "github.com/Alcova-AI/adk-models-go"
@@ -239,5 +240,73 @@ func TestAnthropicPromptCachingSkipsDeferredToolsAndMarksSystemBoundary(t *testi
 	anthOpts := captured["providerOptions"].(map[string]any)["anthropic"].(map[string]any)
 	if got := anthOpts["cacheControl"]; !reflect.DeepEqual(got, map[string]any{"type": "ephemeral"}) {
 		t.Fatalf("top-level anthropic.cacheControl = %#v", got)
+	}
+}
+
+func TestAnthropicPromptCachingRejectsConflictingRawAutoCacheControl(t *testing.T) {
+	_, err := NewModel(Config{
+		APIKey: "key",
+		Model: adkmodels.ModelConfig{
+			CanonicalModel: "claude-opus-5-5",
+			RequestModel:   "anthropic/claude-opus-5.5",
+			Vercel: &adkmodels.VercelConfig{
+				ProviderOptions: map[string]map[string]any{
+					"anthropic": {"cacheControl": map[string]any{"type": "ephemeral"}},
+				},
+			},
+			PromptCaching: adkmodels.PromptCachingConfig{
+				Anthropic: adkmodels.AnthropicPromptCachingConfig{
+					Mode: adkmodels.AnthropicPromptCacheManual,
+					Auto: &adkmodels.AnthropicCacheBreakpoint{},
+				},
+			},
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), "anthropic.cacheControl conflicts") {
+		t.Fatalf("NewModel() err = %v, want anthropic.cacheControl conflict", err)
+	}
+}
+
+func TestAnthropicPromptCachingClonesConfigBreakpoints(t *testing.T) {
+	var captured map[string]any
+	transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		if err := json.NewDecoder(request.Body).Decode(&captured); err != nil {
+			t.Fatal(err)
+		}
+		return jsonResponse(request, `{"content":[{"type":"text","text":"ok"}],"finishReason":{"unified":"stop"}}`), nil
+	})
+	sysBP := &adkmodels.AnthropicCacheBreakpoint{TTL: anthropic.CacheControlEphemeralTTLTTL1h}
+	llm, err := NewModel(Config{
+		APIKey:     "key",
+		HTTPClient: &http.Client{Transport: transport},
+		Model: adkmodels.ModelConfig{
+			CanonicalModel: "claude-opus-5-5",
+			RequestModel:   "anthropic/claude-opus-5.5",
+			PromptCaching: adkmodels.PromptCachingConfig{
+				Anthropic: adkmodels.AnthropicPromptCachingConfig{
+					Mode:              adkmodels.AnthropicPromptCacheManual,
+					SystemInstruction: sysBP,
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewModel() error = %v", err)
+	}
+	// Mutate caller's breakpoint after NewModel; cached model config must remain isolated.
+	sysBP.TTL = ""
+	req := &model.LLMRequest{
+		Contents: []*genai.Content{genai.NewContentFromText("hello", genai.RoleUser)},
+		Config:   &genai.GenerateContentConfig{SystemInstruction: genai.NewContentFromText("sys", genai.RoleUser)},
+	}
+	for _, err := range llm.GenerateContent(t.Context(), req, false) {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	want1h := map[string]any{"anthropic": map[string]any{"cacheControl": map[string]any{"type": "ephemeral", "ttl": "1h"}}}
+	prompt := captured["prompt"].([]any)
+	if got := prompt[0].(map[string]any)["providerOptions"]; !reflect.DeepEqual(got, want1h) {
+		t.Fatalf("system providerOptions = %#v, want %#v", got, want1h)
 	}
 }

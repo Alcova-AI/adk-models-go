@@ -307,7 +307,7 @@ through `ModelConfig.PromptCaching`.
 | Anthropic Messages | Set `Anthropic.Mode` to `AnthropicPromptCacheManual` and choose breakpoints and their lifetimes. |
 | OpenAI Responses | Set `OpenAI.Mode` to implicit or explicit caching. Cache keys and breakpoints are optional. |
 | OpenAI Chat Completions | Use the same OpenAI settings with supported models, including GPT-5.6 and later. |
-| Native Vercel | Set `VercelConfig.Caching` to `GatewayCachingAuto` for gateway-managed caching. |
+| Native Vercel | Use `Anthropic` or `OpenAI` settings for provider prompt caching, or set `VercelConfig.Caching` to `GatewayCachingAuto` for gateway-managed caching. |
 
 A breakpoint tells the provider where reusable content ends. To share cached
 instructions across requests, put shared text before variable context and set

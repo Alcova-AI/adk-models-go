@@ -72,6 +72,7 @@ func NewModel(cfg Config) (model.LLM, error) {
 		if err := cfg.Model.PromptCaching.Anthropic.Validate(); err != nil {
 			return nil, err
 		}
+		cfg.Model.PromptCaching.Anthropic = cloneAnthropicPromptCaching(cfg.Model.PromptCaching.Anthropic)
 	}
 	requestModel := cfg.Model.RequestModel
 	if requestModel == "" {
@@ -176,7 +177,9 @@ func (m *gatewayModel) generateContent(ctx context.Context, req *model.LLMReques
 		return singleError(err)
 	}
 	if m.family == family.Anthropic && m.config.PromptCaching.Anthropic.Mode == adkmodels.AnthropicPromptCacheManual {
-		applyAnthropicPromptCaching(&options, m.config.PromptCaching.Anthropic, m.config.PromptCaching.SystemInstructionPartIndex != nil, cfg.SystemInstructionCacheOptions, cfg.ConversationHistoryCacheOptions)
+		if err := applyAnthropicPromptCaching(&options, m.config.PromptCaching.Anthropic, m.config.PromptCaching.SystemInstructionPartIndex != nil, cfg.SystemInstructionCacheOptions, cfg.ConversationHistoryCacheOptions); err != nil {
+			return singleError(err)
+		}
 	}
 	if stream {
 		return toolschema.RestoreOmissions(discovery.Responses(m.generateStream(ctx, options, includesThoughts(req)), plan), prepared)
