@@ -3,10 +3,14 @@
 package adkmodels_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/png"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -105,5 +109,120 @@ func TestGeminiVertexGatewayLive(t *testing.T) {
 				t.Fatalf("unexpected status %q", result["status"])
 			}
 		})
+	}
+}
+
+// TestStreamErrorLiveMatrix verifies that an oversized image (>30,000 OpenAI
+// patches) surfaces a concise, readable error (never a raw Zod invalid_union
+// dump or bare "openai stream error") across all OpenAI/Vercel routes, both
+// streaming and non-streaming.
+// Run with: ADK_MODELS_LIVE=1 OPENAI_API_KEY=... AI_GATEWAY_API_KEY=... go test -v -run TestStreamErrorLiveMatrix .
+func TestStreamErrorLiveMatrix(t *testing.T) {
+	if os.Getenv("ADK_MODELS_LIVE") != "1" {
+		t.Skip("ADK_MODELS_LIVE=1 not set")
+	}
+	openaiKey := os.Getenv("OPENAI_API_KEY")
+	vercelKey := os.Getenv("AI_GATEWAY_API_KEY")
+	if openaiKey == "" || vercelKey == "" {
+		t.Skip("OPENAI_API_KEY and AI_GATEWAY_API_KEY are required")
+	}
+
+	var buf bytes.Buffer
+	img := image.NewRGBA(image.Rect(0, 0, 6000, 6000))
+	if err := (&png.Encoder{CompressionLevel: png.BestSpeed}).Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	oversizedPNG := buf.Bytes()
+
+	directSDK := openai.NewClient(option.WithAPIKey(openaiKey), option.WithMaxRetries(0))
+	vercelSDK := openai.NewClient(option.WithAPIKey(vercelKey), option.WithBaseURL("https://ai-gateway.vercel.sh/v1"), option.WithMaxRetries(0))
+
+	directCfg := adkmodels.ModelConfig{CanonicalModel: "gpt-6.1-sol", RequestModel: "gpt-6.1-sol"}
+	vercelCfg := adkmodels.ModelConfig{CanonicalModel: "gpt-6.1-sol", RequestModel: "openai/gpt-6.1-sol", Vercel: &adkmodels.VercelConfig{Only: []string{"openai"}, ZeroDataRetention: true}}
+	vercelAzureCfg := adkmodels.ModelConfig{CanonicalModel: "gpt-6.1-sol", RequestModel: "openai/gpt-6.1-sol", Vercel: &adkmodels.VercelConfig{Only: []string{"azure"}, ZeroDataRetention: true}}
+
+	directResp, err := adkopenai.NewModel(adkopenai.Config{API: adkopenai.APIResponses, Client: directSDK, Model: directCfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	directChat, err := adkopenai.NewModel(adkopenai.Config{API: adkopenai.APIChatCompletions, Client: directSDK, Model: directCfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vercelResp, err := adkopenai.NewModel(adkopenai.Config{API: adkopenai.APIResponses, Client: vercelSDK, Model: vercelCfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vercelChat, err := adkopenai.NewModel(adkopenai.Config{API: adkopenai.APIChatCompletions, Client: vercelSDK, Model: vercelCfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vercelNativeOpenAI, err := adkvercel.NewModel(adkvercel.Config{APIKey: vercelKey, Model: vercelCfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vercelNativeAzure, err := adkvercel.NewModel(adkvercel.Config{APIKey: vercelKey, Model: vercelAzureCfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	routes := []struct {
+		name              string
+		llm               model.LLM
+		wantPatchOnStream bool
+	}{
+		{"direct-openai-responses", directResp, true},
+		{"direct-openai-chat", directChat, true},
+		{"vercel-openai-responses", vercelResp, false}, // Vercel /v1/responses stream sanitizes to response.failed
+		{"vercel-openai-chat", vercelChat, false},      // Vercel /v1/chat/completions stream sanitizes to error chunk
+		{"vercel-native-openai", vercelNativeOpenAI, true},
+		{"vercel-native-azure", vercelNativeAzure, true},
+	}
+
+	for _, rt := range routes {
+		for _, stream := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/stream=%t", rt.name, stream), func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+				defer cancel()
+				req := &model.LLMRequest{
+					Contents: []*genai.Content{{
+						Role: genai.RoleUser,
+						Parts: []*genai.Part{
+							{Text: "Reply with OK."},
+							{InlineData: &genai.Blob{MIMEType: "image/png", Data: oversizedPNG}},
+						},
+					}},
+					Config: &genai.GenerateContentConfig{
+						MaxOutputTokens: 32,
+						ThinkingConfig:  &genai.ThinkingConfig{ThinkingLevel: genai.ThinkingLevelLow},
+					},
+				}
+				var gotErr error
+				for _, err := range rt.llm.GenerateContent(ctx, req, stream) {
+					if err != nil {
+						gotErr = err
+					}
+				}
+				if gotErr == nil {
+					t.Fatal("expected error for 6000x6000 (35344-patch) image, got nil")
+				}
+				msg := gotErr.Error()
+				t.Logf("error=%s", msg)
+				if strings.Contains(msg, "invalid_union") || strings.Contains(msg, "AI_TypeValidationError") {
+					t.Fatalf("leaked raw Zod validation error: %s", msg)
+				}
+				if strings.Contains(msg, "received error while streaming: {") {
+					t.Fatalf("leaked raw ssestream JSON error: %s", msg)
+				}
+				if msg == "openai stream error" {
+					t.Fatalf("dropped nested error message: %s", msg)
+				}
+				if !stream || rt.wantPatchOnStream {
+					if !strings.Contains(msg, "35344 patches") {
+						t.Fatalf("expected '35344 patches' in error, got: %s", msg)
+					}
+				}
+			})
+		}
 	}
 }

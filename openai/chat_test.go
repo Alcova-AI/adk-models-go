@@ -16,6 +16,7 @@ import (
 	adkmodels "github.com/Alcova-AI/adk-models-go"
 	sdk "github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v3/packages/ssestream"
 	"google.golang.org/adk/v2/model"
 	"google.golang.org/genai"
 )
@@ -205,6 +206,62 @@ func TestChatStreamFailure(t *testing.T) {
 		if got == nil {
 			t.Fatal("accepted broken stream")
 		}
+	}
+}
+
+func TestChatStreamErrorChunkSurfacesMessage(t *testing.T) {
+	tests := []struct {
+		name       string
+		body       string
+		want       string
+		wantSSEErr bool
+	}{
+		{
+			name: "Vercel chat completion stream error chunk",
+			body: "data: {\"id\":\"gen_1\",\"object\":\"chat.completion.chunk\",\"model\":\"openai/gpt-6.1-sol\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"},\"finish_reason\":null}]}\n\n" +
+				"data: {\"id\":\"gen_1\",\"object\":\"chat.completion.chunk\",\"model\":\"openai/gpt-6.1-sol\",\"error\":{\"code\":\"error\",\"message\":\"Stream error occurred\"},\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\"},\"finish_reason\":\"error\"}]}\n\n" +
+				"data: [DONE]\n\n",
+			want:       "openai chat: stream error (error): Stream error occurred",
+			wantSSEErr: true,
+		},
+		{
+			name:       "nested type and code in stream error chunk",
+			body:       "data: {\"id\":\"gen_2\",\"object\":\"chat.completion.chunk\",\"error\":{\"type\":\"invalid_request_error\",\"code\":\"invalid_value\",\"message\":\"The image you provided requires 35344 patches.\"},\"choices\":[]}\n\n",
+			want:       "openai chat: stream error (invalid_request_error/invalid_value): The image you provided requires 35344 patches.",
+			wantSSEErr: true,
+		},
+		{
+			name: "finish_reason error without top-level error object",
+			body: "data: {\"id\":\"gen_3\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\"},\"finish_reason\":\"error\"}]}\n\ndata: [DONE]\n\n",
+			want: "openai chat: stream error: finish_reason=error",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			llm := chatTestModel(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprint(w, tc.body)
+			}, nil)
+			var got error
+			for _, err := range llm.GenerateContent(t.Context(), chatTestRequest(), true) {
+				if err != nil {
+					got = err
+				}
+			}
+			if got == nil {
+				t.Fatal("expected error, got nil")
+			}
+			if got.Error() != tc.want {
+				t.Fatalf("got %q, want %q", got.Error(), tc.want)
+			}
+			if tc.wantSSEErr {
+				var sseErr *ssestream.StreamError
+				if !errors.As(got, &sseErr) {
+					t.Fatalf("expected *ssestream.StreamError in error chain, got %T", got)
+				}
+			}
+		})
 	}
 }
 func TestChatTimeout(t *testing.T) {

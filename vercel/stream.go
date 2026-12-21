@@ -224,8 +224,7 @@ func (s *streamState) convert(part protocol.StreamPart, includeThoughts bool) (*
 		metadata.Attach(response, parsed)
 		return response, true, nil
 	case "error":
-		raw, _ := json.Marshal(part.Error)
-		return nil, false, fmt.Errorf("vercel: stream error: %s", raw)
+		return nil, false, formatStreamError(part.Error)
 	default:
 		return nil, false, fmt.Errorf("%w %q", ErrUnknownStreamPart, part.Type)
 	}
@@ -269,6 +268,100 @@ func mergeMetadata(values ...map[string]any) map[string]any {
 
 func partial(part *genai.Part) *model.LLMResponse {
 	return &model.LLMResponse{Content: &genai.Content{Role: string(genai.RoleModel), Parts: []*genai.Part{part}}, Partial: true}
+}
+
+// formatStreamError surfaces the underlying provider/gateway error cleanly
+// instead of dumping large Zod union validation traces from Vercel's
+// AI_TypeValidationError wrappers (which error trackers often truncate before
+// reaching the actual upstream error in "value").
+func formatStreamError(value any) error {
+	switch v := value.(type) {
+	case string:
+		if s := strings.TrimSpace(v); s != "" {
+			return fmt.Errorf("vercel: stream error: %s", s)
+		}
+	case map[string]any:
+		if name, _ := v["name"].(string); name == "AI_TypeValidationError" {
+			if inner, ok := v["value"].(map[string]any); ok {
+				if errType, code, msg := extractNestedError(inner); msg != "" || code != "" {
+					return formatTaggedStreamError(errType, code, msg)
+				}
+			}
+			if v["value"] != nil {
+				rawVal, _ := json.Marshal(v["value"])
+				return fmt.Errorf("vercel: stream error (AI_TypeValidationError): unexpected chunk %s", rawVal)
+			}
+		}
+		if errType, code, msg := extractNestedError(v); msg != "" {
+			return formatTaggedStreamError(errType, code, msg)
+		}
+	}
+	raw, _ := json.Marshal(value)
+	return fmt.Errorf("vercel: stream error: %s", raw)
+}
+
+func formatTaggedStreamError(errType, code, msg string) error {
+	label := joinErrorLabels(errType, code)
+	switch {
+	case label != "" && msg != "":
+		return fmt.Errorf("vercel: stream error (%s): %s", label, msg)
+	case msg != "":
+		return fmt.Errorf("vercel: stream error: %s", msg)
+	case label != "":
+		return fmt.Errorf("vercel: stream error (%s)", label)
+	default:
+		return fmt.Errorf("vercel: stream error")
+	}
+}
+
+func joinErrorLabels(errType, code string) string {
+	errType = strings.TrimSpace(errType)
+	code = strings.TrimSpace(code)
+	if errType == "error" {
+		errType = ""
+	}
+	switch {
+	case errType != "" && code != "" && errType != code:
+		return errType + "/" + code
+	case code != "":
+		return code
+	default:
+		return errType
+	}
+}
+
+func extractNestedError(m map[string]any) (errType, code, msg string) {
+	if nested, ok := m["error"].(map[string]any); ok {
+		if t, c, message := extractErrorFields(nested); message != "" || c != "" || t != "" {
+			return t, c, message
+		}
+	} else if s, ok := m["error"].(string); ok && strings.TrimSpace(s) != "" {
+		return "", stringField(m, "code"), strings.TrimSpace(s)
+	}
+	if data, ok := m["data"].(map[string]any); ok {
+		if nested, ok := data["error"].(map[string]any); ok {
+			if t, c, message := extractErrorFields(nested); message != "" || c != "" || t != "" {
+				if c == "" {
+					c = stringField(m, "code")
+				}
+				return t, c, message
+			}
+		}
+	}
+	return extractErrorFields(m)
+}
+
+func extractErrorFields(m map[string]any) (errType, code, msg string) {
+	errType = stringField(m, "type")
+	if errType == "error" {
+		errType = ""
+	}
+	return errType, stringField(m, "code"), stringField(m, "message")
+}
+
+func stringField(m map[string]any, key string) string {
+	s, _ := m[key].(string)
+	return strings.TrimSpace(s)
 }
 
 func readSSE(reader io.Reader, consume func([]byte) error) error {

@@ -295,7 +295,7 @@ func (m *openAIModel) generateStream(ctx context.Context, params responses.Respo
 			}
 		}
 		if err := stream.Err(); err != nil {
-			yield(nil, fmt.Errorf("openai: stream failed: %w", err))
+			yield(nil, wrapOpenAIStreamError("openai: stream error", "openai: stream failed", err))
 			return
 		}
 		if finalResponse == nil {
