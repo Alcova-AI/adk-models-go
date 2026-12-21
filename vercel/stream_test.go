@@ -5,9 +5,11 @@ package adkvercel
 
 import (
 	"encoding/json"
-	"google.golang.org/genai"
+	"strings"
 	"sync"
 	"testing"
+
+	"google.golang.org/genai"
 
 	converters "github.com/Alcova-AI/adk-models-go/internal/openaiconvert"
 	"github.com/Alcova-AI/adk-models-go/internal/protocol"
@@ -138,5 +140,89 @@ func TestEmptyStreamTextMessageMetadata(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestStreamErrorFormatting(t *testing.T) {
+	tests := []struct {
+		name          string
+		payload       any
+		want          string
+		notWantSubstr string
+	}{
+		{
+			name: "AI_TypeValidationError wrapping OpenAI error chunk",
+			payload: map[string]any{
+				"name": "AI_TypeValidationError",
+				"cause": map[string]any{
+					"name":    "ZodError",
+					"message": `[{"code":"invalid_union","errors":[` + strings.Repeat(`{"huge":"noise"},`, 100) + `]}]`,
+				},
+				"value": map[string]any{
+					"type": "error",
+					"error": map[string]any{
+						"type":    "invalid_request_error",
+						"code":    "invalid_value",
+						"param":   "input",
+						"message": "The image you provided requires 35344 patches after processing, exceeding the limit of 30000.",
+					},
+				},
+			},
+			want:          "vercel: stream error (invalid_request_error/invalid_value): The image you provided requires 35344 patches after processing, exceeding the limit of 30000.",
+			notWantSubstr: "invalid_union",
+		},
+		{
+			name: "AI_TypeValidationError with non-error chunk",
+			payload: map[string]any{
+				"name":  "AI_TypeValidationError",
+				"cause": map[string]any{"name": "ZodError", "message": "huge zod dump"},
+				"value": map[string]any{"type": "response.unknown", "foo": "bar"},
+			},
+			want:          `vercel: stream error (AI_TypeValidationError): unexpected chunk {"foo":"bar","type":"response.unknown"}`,
+			notWantSubstr: "huge zod dump",
+		},
+		{
+			name: "gateway overload nested under data.error",
+			payload: map[string]any{
+				"code": "server_is_overloaded",
+				"data": map[string]any{
+					"error": map[string]any{
+						"code":    "server_is_overloaded",
+						"type":    "service_unavailable_error",
+						"message": "Our servers are currently overloaded. Please try again later.",
+					},
+				},
+			},
+			want: "vercel: stream error (service_unavailable_error/server_is_overloaded): Our servers are currently overloaded. Please try again later.",
+		},
+		{
+			name: "gateway stream terminated with top-level code and message",
+			payload: map[string]any{
+				"code":    "gateway_stream_terminated",
+				"message": "Upstream stream ended before terminal chunk",
+			},
+			want: "vercel: stream error (gateway_stream_terminated): Upstream stream ended before terminal chunk",
+		},
+		{
+			name:    "plain string error",
+			payload: "upstream reset",
+			want:    "vercel: stream error: upstream reset",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			state := newStreamState()
+			_, _, err := state.convert(protocol.StreamPart{Type: "error", Error: tc.payload}, false)
+			if err == nil {
+				t.Fatal("expected error, got nil")
+			}
+			if err.Error() != tc.want {
+				t.Fatalf("got %q, want %q", err.Error(), tc.want)
+			}
+			if tc.notWantSubstr != "" && strings.Contains(err.Error(), tc.notWantSubstr) {
+				t.Fatalf("error unexpectedly contains %q: %s", tc.notWantSubstr, err.Error())
+			}
+		})
 	}
 }

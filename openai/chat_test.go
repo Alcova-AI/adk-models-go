@@ -207,6 +207,55 @@ func TestChatStreamFailure(t *testing.T) {
 		}
 	}
 }
+
+func TestChatStreamErrorChunkSurfacesMessage(t *testing.T) {
+	tests := []struct {
+		name           string
+		body           string
+		wantSubstrings []string
+	}{
+		{
+			name: "Vercel chat completion stream error chunk",
+			body: "data: {\"id\":\"gen_1\",\"object\":\"chat.completion.chunk\",\"model\":\"openai/gpt-6.1-sol\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"},\"finish_reason\":null}]}\n\n" +
+				"data: {\"id\":\"gen_1\",\"object\":\"chat.completion.chunk\",\"model\":\"openai/gpt-6.1-sol\",\"error\":{\"code\":\"error\",\"message\":\"Stream error occurred\"},\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\"},\"finish_reason\":\"error\"}]}\n\n" +
+				"data: [DONE]\n\n",
+			wantSubstrings: []string{"openai chat: stream failed", "Stream error occurred"},
+		},
+		{
+			name:           "nested type and code in stream error chunk",
+			body:           "data: {\"id\":\"gen_2\",\"object\":\"chat.completion.chunk\",\"error\":{\"type\":\"invalid_request_error\",\"code\":\"invalid_value\",\"message\":\"The image you provided requires 35344 patches.\"},\"choices\":[]}\n\n",
+			wantSubstrings: []string{"openai chat: stream failed", "The image you provided requires 35344 patches."},
+		},
+		{
+			name:           "finish_reason error without top-level error object",
+			body:           "data: {\"id\":\"gen_3\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\"},\"finish_reason\":\"error\"}]}\n\ndata: [DONE]\n\n",
+			wantSubstrings: []string{"openai chat: stream error: finish_reason=error"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			llm := chatTestModel(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprint(w, tc.body)
+			}, nil)
+			var got error
+			for _, err := range llm.GenerateContent(t.Context(), chatTestRequest(), true) {
+				if err != nil {
+					got = err
+				}
+			}
+			if got == nil {
+				t.Fatal("expected error, got nil")
+			}
+			for _, want := range tc.wantSubstrings {
+				if !strings.Contains(got.Error(), want) {
+					t.Fatalf("got %q, want substring %q", got.Error(), want)
+				}
+			}
+		})
+	}
+}
 func TestChatTimeout(t *testing.T) {
 	client := sdk.NewClient(option.WithAPIKey("test"), option.WithMaxRetries(0), option.WithHTTPClient(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) { <-r.Context().Done(); return nil, r.Context().Err() })}))
 	llm, err := NewModel(Config{API: APIChatCompletions, Client: client, Model: adkmodels.ModelConfig{CanonicalModel: "gpt-6-luna"}})

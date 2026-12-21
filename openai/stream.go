@@ -91,14 +91,9 @@ func (t *streamTranslator) process(evt responses.ResponseStreamEventUnion) (*gen
 		return singlePartResponse(part), nil
 	case responseFailed:
 		failed := evt.AsResponseFailed()
-		// If the response failed, we return an error with the message.
-		return nil, fmt.Errorf("openai response failed: %s", failed.Response.Error.Message)
+		return nil, formatOpenAIResponseFailed(failed.Response.Error.Code, failed.Response.Error.Message)
 	case errorEvent:
-		// Generic stream errors are also returned.
-		if evt.Message != "" {
-			return nil, fmt.Errorf("openai stream error: %s", evt.Message)
-		}
-		return nil, fmt.Errorf("openai stream error")
+		return nil, formatOpenAIStreamError(evt.Code, evt.Message, evt.RawJSON())
 	case responseOutputItemAdded:
 		added := evt.AsResponseOutputItemAdded()
 		if added.Item.Type == "message" {
@@ -186,6 +181,80 @@ func (t *streamTranslator) emitFunctionCall(done responses.ResponseFunctionCallA
 			Args: args,
 		},
 	}, nil
+}
+
+// formatOpenAIResponseFailed builds a readable error from a response.failed event.
+func formatOpenAIResponseFailed(code responses.ResponseErrorCode, message string) error {
+	c := strings.TrimSpace(string(code))
+	m := strings.TrimSpace(message)
+	switch {
+	case c != "" && m != "":
+		return fmt.Errorf("openai response failed (%s): %s", c, m)
+	case m != "":
+		return fmt.Errorf("openai response failed: %s", m)
+	case c != "":
+		return fmt.Errorf("openai response failed (%s)", c)
+	default:
+		return fmt.Errorf("openai response failed")
+	}
+}
+
+// formatOpenAIStreamError handles both the top-level Responses SSE error shape
+// ({"type":"error","code":"...","message":"..."}) and OpenAI's nested error
+// envelope ({"type":"error","error":{"type":"...","code":"...","message":"..."}}).
+func formatOpenAIStreamError(code, message, rawJSON string) error {
+	errType := ""
+	c := strings.TrimSpace(code)
+	m := strings.TrimSpace(message)
+	if m == "" && rawJSON != "" {
+		var envelope struct {
+			Error json.RawMessage `json:"error"`
+		}
+		if json.Unmarshal([]byte(rawJSON), &envelope) == nil && len(envelope.Error) > 0 && string(envelope.Error) != "null" {
+			var nested struct {
+				Type    string `json:"type"`
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			}
+			if json.Unmarshal(envelope.Error, &nested) == nil {
+				errType = strings.TrimSpace(nested.Type)
+				if c == "" {
+					c = strings.TrimSpace(nested.Code)
+				}
+				m = strings.TrimSpace(nested.Message)
+			} else {
+				var text string
+				if json.Unmarshal(envelope.Error, &text) == nil {
+					m = strings.TrimSpace(text)
+				}
+			}
+		}
+	}
+	label := joinOpenAIErrorLabels(errType, c)
+	switch {
+	case label != "" && m != "":
+		return fmt.Errorf("openai stream error (%s): %s", label, m)
+	case m != "":
+		return fmt.Errorf("openai stream error: %s", m)
+	case label != "":
+		return fmt.Errorf("openai stream error (%s)", label)
+	default:
+		return fmt.Errorf("openai stream error")
+	}
+}
+
+func joinOpenAIErrorLabels(errType, code string) string {
+	if errType == "error" {
+		errType = ""
+	}
+	switch {
+	case errType != "" && code != "" && errType != code:
+		return errType + "/" + code
+	case code != "":
+		return code
+	default:
+		return errType
+	}
 }
 
 // singlePartResponse wraps one streamed part as a genai response.

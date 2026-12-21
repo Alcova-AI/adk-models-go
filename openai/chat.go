@@ -215,6 +215,10 @@ func (m *chatModel) stream(ctx context.Context, params sdk.ChatCompletionNewPara
 				yield(nil, fmt.Errorf("openai chat: multiple choices are unsupported"))
 				return
 			}
+			if choice.FinishReason == "error" {
+				yield(nil, fmt.Errorf("openai chat: stream error: finish_reason=error"))
+				return
+			}
 			text := choice.Delta.Content
 			if choice.Delta.Refusal != "" {
 				text += choice.Delta.Refusal
