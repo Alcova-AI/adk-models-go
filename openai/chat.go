@@ -229,7 +229,7 @@ func (m *chatModel) stream(ctx context.Context, params sdk.ChatCompletionNewPara
 		}
 	}
 	if err := stream.Err(); err != nil {
-		yield(nil, fmt.Errorf("openai chat: stream failed: %w", err))
+		yield(nil, wrapOpenAIStreamError("openai chat: stream error", "openai chat: stream failed", err))
 		return
 	}
 	response, err := converters.ChatToLLMResponse(&acc.ChatCompletion)

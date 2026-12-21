@@ -211,6 +211,9 @@ func TestStreamErrorLiveMatrix(t *testing.T) {
 				if strings.Contains(msg, "invalid_union") || strings.Contains(msg, "AI_TypeValidationError") {
 					t.Fatalf("leaked raw Zod validation error: %s", msg)
 				}
+				if strings.Contains(msg, "received error while streaming: {") {
+					t.Fatalf("leaked raw ssestream JSON error: %s", msg)
+				}
 				if msg == "openai stream error" {
 					t.Fatalf("dropped nested error message: %s", msg)
 				}
