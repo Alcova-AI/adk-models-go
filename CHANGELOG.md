@@ -1,5 +1,12 @@
 # Changelog
 
+## [v0.1.18] - OpenAI and Vercel streaming errors
+
+### Fixed
+
+- Surface the provider's error code and message when OpenAI or Vercel AI Gateway wraps a streaming error in a nested response. Preserve the original OpenAI SDK error for callers that use `errors.As`.
+- Return an error when an OpenAI Chat Completions stream ends with `finish_reason: "error"` and no error payload.
+
 ## [v0.1.17] - Anthropic stream parts and prompt caching on Vercel
 
 ### Fixed
